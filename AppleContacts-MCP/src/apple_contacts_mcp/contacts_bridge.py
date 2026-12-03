@@ -58,7 +58,39 @@ set note of person id (item 1 of argv) to (item 2 of argv)
 save
 end tell
 end run"""
-NOTE_SUGGESTION = "Allow this app to control Contacts in System Settings > Privacy & Security > Automation."
+# The framework cannot save a contact that already has a note (Cocoa error 134092).
+# argv: id, first, last, organization, phone count, label/value pairs, email count, pairs.
+# A count of -1 keeps that collection; the note is never touched.
+NOTE_BLOCKED_SAVE_ERROR = "134092"
+UPDATE_FIELDS_SCRIPT = """on run argv
+tell application "Contacts"
+set p to person id (item 1 of argv)
+if item 2 of argv is not "" then set first name of p to item 2 of argv
+if item 3 of argv is not "" then set last name of p to item 3 of argv
+if item 4 of argv is not "" then set organization of p to item 4 of argv
+set i to 5
+set n to (item i of argv) as integer
+set i to i + 1
+if n > -1 then
+delete every phone of p
+repeat n times
+make new phone at end of phones of p with properties {label:item i of argv, value:item (i + 1) of argv}
+set i to i + 2
+end repeat
+end if
+set n to (item i of argv) as integer
+set i to i + 1
+if n > -1 then
+delete every email of p
+repeat n times
+make new email at end of emails of p with properties {label:item i of argv, value:item (i + 1) of argv}
+set i to i + 2
+end repeat
+end if
+save
+end tell
+end run"""
+NOTE_SUGGESTION ="Allow this app to control Contacts in System Settings > Privacy & Security > Automation."
 
 
 class ContactsBridgeError(Exception):
@@ -262,17 +294,16 @@ class AppleContactsBridge:
         emails: list[ContactMethod] | None = None,
         note: str = "",
     ) -> ContactDetail:
-        payload = self._run_script(
-            "update_contact.applescript",
-            contact_id,
-            first_name,
-            last_name,
-            organization,
-            # An empty list means no change too: update must never erase every method.
-            self._serialize_methods(phones) if phones else NO_CHANGE_SENTINEL,
-            self._serialize_methods(emails) if emails else NO_CHANGE_SENTINEL,
-            "",
-        )
+        # An empty list means no change too: update must never erase every method.
+        phone_rows = self._serialize_methods(phones) if phones else NO_CHANGE_SENTINEL
+        email_rows = self._serialize_methods(emails) if emails else NO_CHANGE_SENTINEL
+        try:
+            payload = self._run_script("update_contact.applescript", contact_id, first_name, last_name, organization, phone_rows, email_rows, "")
+        except ContactsBridgeError as exc:
+            if NOTE_BLOCKED_SAVE_ERROR not in exc.message:
+                raise
+            self._run_note_script(UPDATE_FIELDS_SCRIPT, contact_id, first_name, last_name, organization, *self._method_argv(phone_rows), *self._method_argv(email_rows))
+            payload = {"updated": True}
         if not payload.get("updated", False):
             raise ContactsBridgeError(
                 "UPDATE_FAILED",
@@ -824,6 +855,13 @@ class AppleContactsBridge:
             value = method.value.replace(METHOD_FIELD_SEPARATOR, " ").replace(METHOD_RECORD_SEPARATOR, " ")
             rows.append(f"{label}{METHOD_FIELD_SEPARATOR}{value}")
         return METHOD_RECORD_SEPARATOR.join(rows)
+
+    def _method_argv(self, rows: str) -> list[str]:
+        """Serialized rows as UPDATE_FIELDS_SCRIPT argv: a count (-1 keeps all), then pairs."""
+        if rows == NO_CHANGE_SENTINEL:
+            return ["-1"]
+        pairs = [row.split(METHOD_FIELD_SEPARATOR, 1) for row in rows.split(METHOD_RECORD_SEPARATOR)]
+        return [str(len(pairs)), *(item for pair in pairs for item in pair)]
 
     def _optional_text(self, value: object) -> str | None:
         if value is None:

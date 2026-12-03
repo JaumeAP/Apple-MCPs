@@ -6,6 +6,13 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [1.1.9-jap.3] - 2026-12-03 (JaumeAP fork)
+
+### Fixed
+
+- Contacts: updating a contact that has a note failed with Cocoa error 134092.
+  Such an update is now repeated through Contacts.app, leaving the note untouched.
+
 ## [1.1.9-jap.2] - 2026-12-03 (JaumeAP fork)
 
 ### Added
