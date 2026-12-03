@@ -86,7 +86,7 @@ def _load_settings(roots_mtime: int | None) -> Settings:  # roots_mtime only key
         safety_mode = "safe_readonly"
     return Settings(
         server_name="Apple Files MCP",
-        version="1.1.8",
+        version="1.1.9",
         safety_mode=safety_mode,
         allowed_roots=_parse_roots(_roots_value(os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS"))),
         transport=os.environ.get("APPLE_FILES_MCP_TRANSPORT", "stdio").strip().lower() or "stdio",

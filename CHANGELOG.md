@@ -6,6 +6,35 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [1.1.9-jap.1] - 2026-12-03 (JaumeAP fork)
+
+### Changed
+
+- Merged upstream 1.1.9. The fork stays stricter where both differ: in Mail
+  `safe_manage` refuses replies and forwards (upstream saves them as drafts), a
+  send that Mail refuses is not reported as sent, and Notes, Messages and
+  Shortcuts default to `safe_manage`.
+- Common: streamable HTTP now accepts any loopback address, as upstream does,
+  with Host and Origin checks always on (the fork accepted only `127.0.0.1`,
+  `::1` and `localhost`).
+- Messages: with no Messages setting, attachment folders follow
+  `APPLE_FILES_MCP_ALLOWED_ROOTS` when it is set, before the default folders.
+  `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` still wins.
+- Mail: the script timeout defaults to 120 s (was 60 s) and is set with
+  `APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS`.
+- Contacts: a non-empty note is always refused.
+
+## [1.1.9] - 2026-12-02
+
+### Upgrade notes
+Nothing to change. No tool, setting or default changed in this release.
+
+### Fixed
+- Mail: `mail_get_message` no longer fails with `MAILBOX_AMBIGUOUS` when the message's account has two mailboxes with the same name, such as a second `INBOX` under an imported folder set. Search listed such a message but it could not be opened. The read now uses the one mailbox of that name that holds the message's ID, and `mail_get_thread` opens its anchor message the same way. If Mail can't answer for one of those mailboxes and none of the others holds the message, the read returns Mail's error instead of `MESSAGE_NOT_FOUND`. Marking, moving, deleting, replying and forwarding are unchanged and still refuse an ambiguous mailbox name. This also applies to the same tools in Apple-Tools-MCP, where `apple_preview_archive_message` can now show a plan for such a message that `apple_archive_message` will still refuse with `MAILBOX_AMBIGUOUS`. (#113, thanks @jakevis)
+
+### Changed
+- Maintainer tooling only, with no change to installed servers: the Inspector smoke checks use `@modelcontextprotocol/inspector@2.17.0`. 2.15.0 was affected by two advisories fixed in 2.16.0 and 2.17.0: GHSA-3xgv-mvj6-g78r and GHSA-v2gx-m79c-pvxj.
+
 ## [1.0.5-jap.24] - 2026-11-11 (JaumeAP fork)
 
 ### Changed
@@ -330,7 +359,6 @@ Fixes from a `/code-review max` of the security-audit changes.
   `localhost`.
 - Calendar, Reminders, Maps: helper calls and the Swift compile have
   timeouts, and the compile writes a temp file then renames it into place.
-
 ## [1.1.8] - 2026-11-30
 
 ### Upgrade notes
