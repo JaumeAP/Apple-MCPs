@@ -6,6 +6,14 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [1.1.9-jap.2] - 2026-12-03 (JaumeAP fork)
+
+### Added
+
+- Contacts: notes can be read and written again, through Contacts.app with
+  AppleScript (needs Automation permission). Everything else stays on the
+  Contacts framework. `note_error` reports a note that could not be read or saved.
+
 ## [1.1.9-jap.1] - 2026-12-03 (JaumeAP fork)
 
 ### Changed
