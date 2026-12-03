@@ -67,21 +67,14 @@ def test_safety_block_explains_an_invalid_value(monkeypatch):
     assert "fell back to safe_readonly" in caught.value.suggestion
 
 
-@pytest.mark.parametrize(
-    ("messages_roots", "files_roots", "expected"),
-    (("/m/one, /m/two", "/f", ("/m/one", "/m/two")), ("", "/f", ("/f",)), ("  ", "/f", ("/f",)), (" , ", "/f", ("/f",)), (None, "/f", ("/f",))),
-)
-def test_allowed_roots_prefer_messages_then_files(monkeypatch, messages_roots, files_roots, expected):
+@pytest.mark.parametrize("messages_roots", ("/m/one, /m/two", "", "  ", " , ", None))
+def test_allowed_roots_never_follow_the_files_roots(monkeypatch, tmp_path, messages_roots):
+    monkeypatch.delenv("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS", raising=False)
     monkeypatch.delenv("APPLE_MESSAGES_MCP_ALLOWED_ROOTS", raising=False)
     if messages_roots is not None:
         monkeypatch.setenv("APPLE_MESSAGES_MCP_ALLOWED_ROOTS", messages_roots)
-    monkeypatch.setenv("APPLE_FILES_MCP_ALLOWED_ROOTS", files_roots)
-    assert tuple(str(root) for root in settings().allowed_roots) == expected
-
-
-def test_allowed_roots_default_to_the_files_defaults(monkeypatch, tmp_path):
-    monkeypatch.delenv("APPLE_MESSAGES_MCP_ALLOWED_ROOTS", raising=False)
-    monkeypatch.delenv("APPLE_FILES_MCP_ALLOWED_ROOTS", raising=False)
+    monkeypatch.setenv("APPLE_FILES_MCP_ALLOWED_ROOTS", "/f")
     monkeypatch.setenv("HOME", str(tmp_path))
-    (tmp_path / "Documents").mkdir()
-    assert settings().allowed_roots == (tmp_path / "Documents",)
+    defaults = tuple(str(tmp_path / name) for name in ("Downloads", "Desktop", "Documents"))
+    expected = ("/m/one", "/m/two") if messages_roots == "/m/one, /m/two" else defaults
+    assert tuple(str(root) for root in settings().allowed_roots) == expected

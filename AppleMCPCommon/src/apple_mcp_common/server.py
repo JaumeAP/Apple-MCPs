@@ -33,8 +33,8 @@ def flag_failed_tool_result(result: CallToolResult, *, wrapped: bool) -> CallToo
 class AppleMCPServer(MCPServer[Any]):
     """MCPServer whose ``ok: false`` tool results are reported with ``isError: true``.
 
-    Its Streamable HTTP app also checks Host and Origin for every loopback host,
-    not only the three spellings the SDK protects by default.
+    Its Streamable HTTP app also refuses any host but the three loopback names
+    and always checks Host and Origin.
     """
 
     def streamable_http_app(self, *, transport_security: TransportSecuritySettings | None = None, host: str = "127.0.0.1", **kwargs: Any) -> Starlette:

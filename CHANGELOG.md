@@ -14,12 +14,12 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
   `safe_manage` refuses replies and forwards (upstream saves them as drafts), a
   send that Mail refuses is not reported as sent, and Notes, Messages and
   Shortcuts default to `safe_manage`.
-- Common: streamable HTTP now accepts any loopback address, as upstream does,
-  with Host and Origin checks always on (the fork accepted only `127.0.0.1`,
-  `::1` and `localhost`).
-- Messages: with no Messages setting, attachment folders follow
-  `APPLE_FILES_MCP_ALLOWED_ROOTS` when it is set, before the default folders.
-  `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` still wins.
+- Common: streamable HTTP still accepts only `127.0.0.1`, `::1` and `localhost`
+  (upstream accepts any loopback address), with Host and Origin checks always on.
+- Messages: attachment folders are Downloads, Desktop and Documents unless
+  `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` or
+  `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` is set. Upstream's fallback to
+  `APPLE_FILES_MCP_ALLOWED_ROOTS` is not taken.
 - Mail: the script timeout defaults to 120 s (was 60 s) and is set with
   `APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS`.
 - Contacts: a non-empty note is always refused.

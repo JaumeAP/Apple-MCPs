@@ -44,9 +44,7 @@ def test_clear_if_blank_maps_blank_values_to_the_empty_string() -> None:
         ("localhost", "localhost"),
         (" Localhost ", "localhost"),
         ("127.0.0.1", "127.0.0.1"),
-        ("127.42.0.9", "127.42.0.9"),
         ("::1", "::1"),
-        ("0:0:0:0:0:0:0:1", "::1"),
     ],
 )
 def test_require_loopback_host_accepts_and_normalizes_local_addresses(host: str, served_as: str) -> None:
@@ -55,7 +53,7 @@ def test_require_loopback_host_accepts_and_normalizes_local_addresses(host: str,
 
 @pytest.mark.parametrize(
     "host",
-    ["0.0.0.0", "::", "192.168.1.2", "example.com", "", "127.1", "0x7f.0.0.1", "2130706433", "[::1]"],
+    ["0.0.0.0", "::", "192.168.1.2", "example.com", "", "127.1", "0x7f.0.0.1", "2130706433", "[::1]", "127.0.0.2", "127.42.0.9", "0:0:0:0:0:0:0:1"],
 )
 def test_require_loopback_host_rejects_network_exposure(host: str) -> None:
     with pytest.raises(ValueError, match="loopback"):

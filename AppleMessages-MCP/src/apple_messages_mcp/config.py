@@ -19,31 +19,21 @@ class Settings:
     allowed_roots: tuple[Path, ...]
 
 
-def _default_roots() -> tuple[Path, ...]:
-    home = Path.home()
-    # iCloud Drive is not a default: it has to be allowed explicitly.
-    candidates = (home / "Desktop", home / "Documents", home / "Downloads")
-    existing = [path for path in candidates if path.exists()]
-    return tuple(existing or [home / "Downloads"])
-
-
-def _parse_roots(*values: str | None) -> tuple[Path, ...]:
-    # Attachments are sent only from inside these folders. With no Messages
-    # setting it follows the Files server's allowed roots, then the same
-    # defaults, so the unified server keeps one set of allowed folders.
-    # A value with no folder in it, such as spaces or a lone comma, counts as unset.
-    for value in values:
-        roots = tuple(Path(raw.strip()).expanduser() for raw in (value or "").split(",") if raw.strip())
-        if roots:
-            return roots
-    return _default_roots()
+def _parse_roots(value: str | None, separator: str) -> tuple[Path, ...]:
+    # A value with no folder in it, such as spaces or a lone separator, counts as unset.
+    return tuple(Path(raw.strip()).expanduser() for raw in (value or "").split(separator) if raw.strip())
 
 
 def _allowed_roots() -> tuple[Path, ...]:
+    # Attachments are sent only from inside these folders. Only Messages settings
+    # count: the Files server's roots never widen what Messages may send.
     # APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS is an os.pathsep list and wins when set.
-    raw = os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS", "")
-    roots = tuple(Path(item.strip()).expanduser() for item in raw.split(os.pathsep) if item.strip())
-    return roots or _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ROOTS"), os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS"))
+    home = Path.home()
+    return (
+        _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS"), os.pathsep)
+        or _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ROOTS"), ",")
+        or (home / "Downloads", home / "Desktop", home / "Documents")
+    )
 
 
 @lru_cache(maxsize=1)

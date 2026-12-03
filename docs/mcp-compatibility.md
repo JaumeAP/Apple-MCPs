@@ -7,9 +7,8 @@ Resource notifications use the SDK's subscription methods for modern protocols a
 report version 1.1.9 and expose JSON Schema inputs and structured outputs.
 Streamable HTTP preserves sessions for legacy clients so their GET notification
 streams remain available. MCP 2026-07-28 requests still use the SDK's
-self-contained stateless request path. HTTP remains restricted to loopback addresses,
-and from 1.1.8 the `Host` and `Origin` checks are on for every loopback host, not only
-the three spellings the SDK protects by default.
+self-contained stateless request path. HTTP is restricted to `127.0.0.1`, `::1` and
+`localhost`, with the `Host` and `Origin` checks always on.
 Remote access would require a separate authentication and deployment design.
 
 Calendar asks the user which occurrences of a repeating event to change through

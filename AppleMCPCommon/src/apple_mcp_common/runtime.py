@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import ipaddress
 import logging
 from typing import Any
 
@@ -50,41 +49,29 @@ def python_log_level(value: str | None) -> int:
 
 
 def require_loopback_host(host: str) -> str:
-    """Return a normalized loopback HTTP host or reject network exposure.
+    """Return a normalized loopback HTTP host or reject anything else.
 
-    ``localhost`` is lowercased and an address is returned in its canonical
-    spelling, so ``Localhost`` and ``0:0:0:0:0:0:0:1`` come back as ``localhost``
-    and ``::1``.
+    Only ``127.0.0.1``, ``::1`` and ``localhost`` are accepted, not other
+    loopback addresses or other spellings of these.
     """
-    normalized = host.strip()
-    if normalized.lower() == "localhost":
-        return "localhost"
-    try:
-        address = ipaddress.ip_address(normalized)
-    except ValueError as exc:
-        raise ValueError(f"Streamable HTTP host must be a loopback address, got {host!r}") from exc
-    if not address.is_loopback:
-        raise ValueError(f"Streamable HTTP host must be a loopback address, got {host!r}")
-    return str(address)
+    normalized = host.strip().lower()
+    if normalized not in CANONICAL_LOOPBACK_HOSTS:
+        raise ValueError(f"Streamable HTTP host must be a loopback address (127.0.0.1, ::1 or localhost), got {host!r}")
+    return normalized
 
 
+CANONICAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 _STANDARD_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
 
 
 def loopback_transport_security(host: str) -> TransportSecuritySettings:
     """Host and Origin checks for a server bound to ``host``.
 
-    The SDK turns these checks on by itself only when the host is exactly
-    ``127.0.0.1``, ``localhost`` or ``::1``. Any other loopback host, such as
-    ``127.0.0.2``, would bind locally but accept requests carrying a foreign
-    Host or Origin, which is what DNS rebinding needs. This always turns the
-    checks on and allows the bound host next to the three standard names.
+    A foreign Host or Origin is what DNS rebinding needs, so the checks are
+    always on, whatever the SDK would decide from the host's spelling.
     """
-    bound = require_loopback_host(host)
-    names = list(_STANDARD_LOOPBACK_NAMES)
-    own = f"[{bound}]" if ":" in bound else bound
-    if own not in names:
-        names.append(own)
+    require_loopback_host(host)
+    names = _STANDARD_LOOPBACK_NAMES
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
         # With and without a port: a client on port 80 sends the bare name.

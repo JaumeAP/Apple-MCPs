@@ -50,22 +50,20 @@ def test_loopback_origin_is_accepted(origin) -> None:
     assert _post("127.0.0.1", {"host": "127.0.0.1:8000", "origin": origin}) == 200
 
 
-@pytest.mark.parametrize("host_setting", ["127.0.0.2", "127.42.0.9", "0:0:0:0:0:0:0:1", "Localhost", " localhost "])
+@pytest.mark.parametrize("host_setting", ["Localhost", " localhost "])
 def test_every_accepted_loopback_host_refuses_a_foreign_host_and_origin(host_setting) -> None:
-    # The SDK turns on Host and Origin checks by itself only for the exact strings
-    # 127.0.0.1, localhost and ::1, so any other accepted host used to serve unprotected.
+    # The SDK turns on Host and Origin checks by itself only for exact strings.
     assert _post(host_setting, {"host": "attacker.example"}) == 421
     assert _post(host_setting, {"host": "127.0.0.1:8000", "origin": "http://attacker.example"}) == 403
     assert _post(host_setting, {"host": "127.0.0.1:8000", "origin": "null"}) == 403
 
 
-def test_a_server_bound_to_another_loopback_address_still_answers_its_own_clients() -> None:
-    assert _post("127.0.0.2", {"host": "127.0.0.2:8000"}) == 200
-    assert _post("127.0.0.2", {"host": "127.0.0.2:8000", "origin": "http://127.0.0.2:8000"}) == 200
-    assert _post("127.0.0.2", {"host": "127.0.0.1:8000", "origin": "http://localhost:3000"}) == 200
+def test_only_the_standard_loopback_names_are_served() -> None:
+    with pytest.raises(ValueError, match="loopback"):
+        _post("127.0.0.2", {"host": "127.0.0.2:8000"})
     # On port 80 a client sends the host with no port.
-    assert _post("127.0.0.2", {"host": "127.0.0.2", "origin": "http://127.0.0.2"}) == 200
-    assert _post("127.0.0.2", {"host": "127.0.0.20"}) == 421
+    assert _post("127.0.0.1", {"host": "127.0.0.1", "origin": "http://127.0.0.1"}) == 200
+    assert _post("127.0.0.1", {"host": "127.0.0.2:8000"}) == 421
     assert _post("127.0.0.1", {"host": "127.0.0.1.attacker.example"}) == 421
 
 

@@ -161,18 +161,16 @@ def folders(tmp_path: Path, monkeypatch) -> dict[str, Any]:
     return {"files": files_root, "messages": messages_root, "private": private, "reached": reached}
 
 
-def test_attachment_roots_fall_back_to_the_files_roots(monkeypatch, folders) -> None:
+def test_attachment_roots_ignore_the_files_roots(monkeypatch, folders) -> None:
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]))
 
-    with pytest.raises(BridgeReached):
-        tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
-    refused = tools.messages_send_attachment("+15550000000", str(folders["private"] / "secret.txt"))
+    refused = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
 
     assert refused.ok is False and refused.error.error_code == "PATH_NOT_ALLOWED"
-    assert folders["reached"] == ["outgoing_transfers"]
+    assert folders["reached"] == []
 
 
-def test_messages_roots_replace_the_files_roots(monkeypatch, folders) -> None:
+def test_messages_roots_set_the_attachment_folders(monkeypatch, folders) -> None:
     _configure(
         monkeypatch,
         "full_access",
@@ -193,7 +191,7 @@ def test_blank_messages_roots_fall_back_like_unset(monkeypatch, folders) -> None
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]), APPLE_MESSAGES_MCP_ALLOWED_ROOTS="")
     refused = tools.messages_send_attachment("+15550000000", str(folders["private"] / "secret.txt"))
     assert refused.ok is False and refused.error.error_code == "PATH_NOT_ALLOWED"
-    assert load_settings().allowed_roots == (folders["files"],)
+    assert load_settings().allowed_roots == tuple(Path.home() / name for name in ("Downloads", "Desktop", "Documents"))
 
 
 ESCAPES = {
@@ -207,7 +205,7 @@ ESCAPES = {
 
 @pytest.mark.parametrize("escape", sorted(ESCAPES))
 def test_attachment_escapes_through_the_tool_are_refused(monkeypatch, folders, escape) -> None:
-    _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]))
+    _configure(monkeypatch, "full_access", APPLE_MESSAGES_MCP_ALLOWED_ROOTS=str(folders["files"]))
 
     result = tools.messages_send_attachment("+15550000000", ESCAPES[escape](folders["files"], folders["private"]))
 

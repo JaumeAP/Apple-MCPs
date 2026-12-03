@@ -112,7 +112,7 @@
     "messages_allowed_roots": {
       "type": "string",
       "title": "Folders Messages may send files from",
-      "description": "Optional comma-separated folder paths for attachments; ~ means your home folder. Leave empty to use the Files folders. Sets APPLE_MESSAGES_MCP_ALLOWED_ROOTS.",
+      "description": "Optional comma-separated folder paths for attachments; ~ means your home folder. Leave empty to use Desktop, Documents and Downloads. Sets APPLE_MESSAGES_MCP_ALLOWED_ROOTS.",
       "required": false,
       "default": ""
     },
