@@ -109,10 +109,9 @@ Contacts are read and written through a small Swift helper built on the Contacts
 There is no AppleScript backend. See [Native Contacts access](#native-contacts-access) for how
 the helper is built and which permission macOS asks for.
 
-- Notes: macOS reserves the contact note field for apps with the
-  `com.apple.developer.contacts.notes` entitlement, which the locally compiled helper does not have.
-  Notes are not returned, and creating or updating a contact with a non-empty `note` fails with an
-  explicit error.
+- Notes are the one exception: macOS reserves them in the Contacts framework for apps with the
+  `com.apple.developer.contacts.notes` entitlement, so they are read and written through Contacts.app
+  with AppleScript. `contacts_get_contact` sets `note_error` when the note could not be read.
 - Optional backups: set `APPLE_CONTACTS_MCP_BACKUP_DIR` to save each contact as a `.vcf` file in that
   directory before `contacts_update_contact` or `contacts_delete_contact` changes it. Backup files are
   owner-only (0600) and a new backup directory is created 0700. If macOS refuses the vCard export,
@@ -121,7 +120,7 @@ the helper is built and which permission macOS asks for.
 ## macOS Permissions
 
 - Contacts access is required (Privacy & Security > Contacts)
-- No Automation permission for Contacts.app is needed
+- Automation permission for Contacts.app is needed for notes only
 - `contacts_health` reads native authorization status without requesting access or reading contacts. `permission_status` distinguishes authorized, unknown, denied, and failed checks. Explicit Contacts operations retain their permission checks.
 
 ## Launch Checklist
@@ -149,7 +148,7 @@ the helper is built and which permission macOS asks for.
 
 Contacts uses `CNContactStore` by default, so reads and writes do not wait for Contacts.app. First use compiles the packaged Swift helper with Xcode Command Line Tools and caches a signed application bundle, **Apple Contacts MCP Helper**, under `~/.apple-mcps/build`. Set `APPLE_CONTACTS_MCP_HELPER_BUILD_DIR` to choose another build directory. If the app running the MCP server already has Contacts access, it is used. Otherwise macOS asks whether Apple Contacts MCP Helper may access Contacts. See [Calendar, Reminders and Contacts: who macOS asks about](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/troubleshooting.md#calendar-reminders-and-contacts-who-macos-asks-about).
 
-The helper returns first and last names directly. On update, omit a phone or email collection, or pass `[]`, to keep it. Contact notes require a separate macOS entitlement; a nonempty `note` is rejected before any write.
+The helper returns first and last names directly. On update, omit a phone or email collection, or pass `[]`, to keep it. Contact notes go through Contacts.app (see above); an empty `note` keeps the current one.
 
 The helper also answers `lookup_handles` (a JSON array of phone numbers or email addresses) with the contacts that could own them, in one pass over the directory. Unlike the other commands it never asks for access: without a grant it returns `PERMISSION_DENIED` or `AUTHORIZATION_UNKNOWN`. `AppleContactsBridge.lookup_handles` applies the `phone_matching` exact-owner rules to that set, and Apple-Tools-MCP uses it to name Messages handles, only when the helper is already built. It is not exposed as an MCP tool.
 
