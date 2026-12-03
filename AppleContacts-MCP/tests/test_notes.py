@@ -2,7 +2,8 @@ from pathlib import Path
 
 import pytest
 
-from apple_contacts_mcp.contacts_bridge import WRITE_NOTE_SCRIPT, AppleContactsBridge, ContactsBridgeError
+from apple_contacts_mcp.contacts_bridge import UPDATE_FIELDS_SCRIPT, WRITE_NOTE_SCRIPT, AppleContactsBridge, ContactsBridgeError
+from apple_contacts_mcp.models import ContactMethod
 
 
 def _bridge(monkeypatch: pytest.MonkeyPatch, note_calls: list[tuple[str, ...]], fail: bool = False) -> tuple[AppleContactsBridge, list[tuple[str, ...]]]:
@@ -32,6 +33,22 @@ def test_note_goes_through_applescript_not_the_helper(monkeypatch: pytest.Monkey
     assert bridge.update_contact("id-1", note="hello").note == "stored"
     assert calls[0] == (WRITE_NOTE_SCRIPT, "id-1", "hello")
     assert helper_calls[0][-1] == ""
+
+
+def test_save_blocked_by_a_note_falls_back_to_contacts_app(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, ...]] = []
+    bridge, _ = _bridge(monkeypatch, calls)
+    helper = bridge._run_script
+
+    def blocked(name: str, *args: str, timeout: float | None = None) -> dict[str, object]:
+        if name.startswith("update"):
+            raise ContactsBridgeError("X", "Contacts refused the change (Cocoa error 134092.)")
+        return helper(name, *args)
+
+    monkeypatch.setattr(bridge, "_run_script", blocked)
+    bridge.update_contact("id-1", organization="Org", phones=[ContactMethod(label="mobile", value="1")])
+
+    assert calls[0] == (UPDATE_FIELDS_SCRIPT, "id-1", "", "", "Org", "1", "mobile", "1", "-1")
 
 
 def test_note_failure_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
