@@ -17,8 +17,10 @@ Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then regi
 Claude Code:
 
 ```bash
-claude mcp add --transport stdio --scope project apple-tools -- uvx apple-tools-mcp
+claude mcp add --transport stdio --scope user apple-tools -- uvx apple-tools-mcp
 ```
+
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
 
 Codex:
 
@@ -43,9 +45,9 @@ Run `uvx apple-tools-mcp` to start the server directly. Standalone servers use t
 
 Restart your client after installing or upgrading. Call `search_tools` with `calendar health` to check discovery without reading app data.
 
-For Claude Desktop, download a server's `.mcpb` bundle from [Releases](https://github.com/JonathanRReed/Apple-MCPs/releases) and double-click it.
+For Claude Desktop, download a server's `.mcpb` bundle from [Releases](https://github.com/JonathanRReed/Apple-MCPs/releases) and double-click it. To change its safety modes or folders later, open Settings > Extensions, choose the extension, and click Configure.
 
-Set app-specific safety modes and directories in your client's `env` settings. The [configuration guide](Apple-Tools-MCP/README.md) lists defaults and options. Mail attachments are disabled until you set `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` to a dedicated directory. Files tools only access `APPLE_FILES_MCP_ALLOWED_ROOTS`; macOS may impose further restrictions.
+Read [SECURITY.md](SECURITY.md) before you connect an agent: it lists what each safety mode allows and which defaults let an agent send or delete without a setting change. For other clients, set app-specific safety modes and directories in the server's `env` settings, then restart the client. An explicitly invalid or blank safety setting selects `safe_readonly`; the domain's health tool reports this in `safety_mode_warning`, and blocked tools name the exact setting to change. Unset settings keep each domain's documented default. One default differs by install method: Mail is `safe_manage` for `uvx` and `pip` installs, but `full_access` in the Claude Desktop bundles, which have always shipped that way. Set `APPLE_MAIL_MCP_SAFETY_PROFILE` (or the bundle's "Mail safety mode" setting) to choose. The [configuration guide](Apple-Tools-MCP/README.md) lists defaults and options. Mail attachments are disabled until you set `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` to a dedicated directory. Files tools only access `APPLE_FILES_MCP_ALLOWED_ROOTS`. Messages sends attachments only from those folders unless `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` is set, and Shortcuts takes input files and writes output only there unless `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` is set; macOS may impose further restrictions.
 
 ## Choose a server
 
@@ -58,7 +60,7 @@ Choose a standalone server to expose fewer apps to your client:
 | [Mail](AppleMail-MCP/README.md) | Automation access to Mail | `mail_health` | `mail_permission_guide`, `mail_recheck_permissions` |
 | [Calendar](Apple-Calendar-MCP/README.md) | Calendar access | `calendar_health` | `calendar_permission_guide`, `calendar_recheck_permissions` |
 | [Reminders](AppleReminders-MCP/README.md) | Reminders access | `reminders_health` | `reminders_permission_guide`, `reminders_recheck_permissions` |
-| [Messages](AppleMessages-MCP/README.md) | Automation; Full Disk Access for history | `messages_health` | `messages_permission_guide`, `messages_recheck_permissions` |
+| [Messages](AppleMessages-MCP/README.md) | Automation; Full Disk Access for history and reliable file sending | `messages_health` | `messages_permission_guide`, `messages_recheck_permissions` |
 | [Contacts](AppleContacts-MCP/README.md) | Contacts access | `contacts_health` | `contacts_permission_guide`, `contacts_recheck_permissions` |
 | [Notes](AppleNotes-MCP/README.md) | Automation access to Notes | `notes_health` | `notes_permission_guide`, `notes_recheck_permissions` |
 | [Shortcuts](AppleShortcuts-MCP/README.md) | Usually no separate prompt | `shortcuts_health` | `shortcuts_permission_guide`, `shortcuts_refresh_state` |
@@ -74,7 +76,7 @@ MCP `tools/list` returns each tool's schemas and read or write annotations. Use 
 
 Resolve recipients through Contacts before sending, unless you have the exact address. For Mail conversations, use `mail_get_thread`, `mail_reply_latest_in_thread`, or `mail_archive_thread`. Pass an exact sender email in `from_account` when the sending identity matters.
 
-Mail search requires a query: a sender, subject fragment, or `*`. Reminders `due_date` requires a timezone offset, such as `yyyy-MM-ddTHH:mm:ss-08:00`. Omit `service_name` when sending iMessages.
+Mail search requires a query: a sender, subject fragment, or `*`. Reminders `due_date` requires a timezone offset, such as `yyyy-MM-ddTHH:mm:ss-08:00`. Messages sends default to iMessage. Pass `service_name` (`SMS` or `RCS`) to send through the paired iPhone; replies in SMS/RCS threads follow the thread's service automatically.
 
 The unified server also provides `apple_generate_daily_briefing`, `apple_generate_weekly_briefing`, and `apple_triage_communications_task`. Clients without prompt support can use `apple_list_prompts`, `apple_get_prompt`, and their per-server equivalents.
 
@@ -84,7 +86,7 @@ For calls from Python, use the metadata in `generated/tool_catalogs/` and wrappe
 
 `stdio` is the default. To use Streamable HTTP, set `APPLE_<DOMAIN>_MCP_TRANSPORT=streamable-http` and the matching `_HOST` and `_PORT` variables.
 
-HTTP must bind to `127.0.0.1`, `::1`, or `localhost`. The servers have no remote authentication and reject network and wildcard binds. Do not expose them through a tunnel or public proxy.
+HTTP must bind to `127.0.0.1`, `::1`, or `localhost`; any other address, including network and wildcard binds, is refused. Requests with a foreign `Host` header, or a foreign or `null` `Origin`, are rejected, which stops ordinary websites and DNS rebinding; a page served from `localhost` or `127.0.0.1` is accepted. HTTP has no authentication: while it runs, any program or user account on the same Mac can call the tools. Prefer `stdio`, and do not expose HTTP through a tunnel or public proxy.
 
 Apple-Tools-MCP stores defaults in `~/.apple-tools-mcp/preferences.json`, configurable through `APPLE_AGENT_MCP_STATE_FILE`. It stores recent actions in `~/.apple-tools-mcp/actions.json` for audit and undo.
 
@@ -124,7 +126,7 @@ APPLE_AGENT_MCP_CONFORMANCE_MODE=1 \
 ```
 
 ```bash
-npx -y @modelcontextprotocol/conformance@0.2.0-alpha.11 server --url http://127.0.0.1:8765/mcp --requirements 2026-07-28
+npx -y @modelcontextprotocol/conformance@0.2.0-alpha.12 server --url http://127.0.0.1:8765/mcp --requirements 2026-07-28
 ```
 
 Conformance mode registers test fixtures. Use it only for protocol validation. [CI](.github/workflows) runs lint, macOS and Linux tests, generated-file checks, Inspector smoke checks, and conformance tests.

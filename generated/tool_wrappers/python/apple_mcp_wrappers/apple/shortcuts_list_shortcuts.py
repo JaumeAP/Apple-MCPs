@@ -9,7 +9,7 @@ async def shortcuts_list_shortcuts(
     client: MCPToolCaller,
     folder_name: str | None = None
 ) -> Any:
-    """Shortcuts List Shortcuts
+    """List Shortcuts
 
     List Apple Shortcuts, optionally restricted to one folder.
 

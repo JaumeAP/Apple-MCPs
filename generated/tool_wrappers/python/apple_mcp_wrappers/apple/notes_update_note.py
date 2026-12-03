@@ -13,7 +13,7 @@ async def notes_update_note(
     folder_id: str | None = None,
     tags: list[Any] | None = None
 ) -> Any:
-    """Notes Update Note
+    """Update Note
 
     Update an existing note. A title, body or tags change rewrites the whole body: checklist state may be lost and notes with attachments are refused. Moving with folder_id alone keeps the body.
 

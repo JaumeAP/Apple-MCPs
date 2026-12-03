@@ -13,7 +13,7 @@ async def notes_search_notes(
     limit: int | None = None,
     offset: int | None = None
 ) -> Any:
-    """Notes Search Notes
+    """Search Notes
 
     Search notes by text, folder, or account.
 

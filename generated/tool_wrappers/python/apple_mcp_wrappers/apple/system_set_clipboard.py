@@ -9,7 +9,7 @@ async def system_set_clipboard(
     client: MCPToolCaller,
     text: str
 ) -> Any:
-    """System Set Clipboard
+    """Set Clipboard
 
     Write text into the macOS clipboard.
 

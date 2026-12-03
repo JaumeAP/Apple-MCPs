@@ -15,7 +15,7 @@ async def mail_reply_latest_in_thread(
 ) -> Any:
     """Reply To Latest In Thread
 
-    Find the latest related message in the same mailbox thread and reply to that message.
+    Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access (check `sent` in the result).
 
     Example:
         await mail_reply_latest_in_thread(client, message_id='example_message_id', body='example_body')

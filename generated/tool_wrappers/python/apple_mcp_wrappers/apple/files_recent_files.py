@@ -9,7 +9,7 @@ async def files_recent_files(
     client: MCPToolCaller,
     limit: int | None = None
 ) -> Any:
-    """Files Recent Files
+    """Recent Files
 
     List recently modified files inside the allowed roots.
 

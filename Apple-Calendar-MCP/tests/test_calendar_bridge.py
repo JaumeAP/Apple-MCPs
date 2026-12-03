@@ -2,12 +2,39 @@ import json
 import shutil
 import subprocess
 import tempfile
+from datetime import date, datetime, time
 from pathlib import Path
 from urllib.parse import quote, unquote
 
 import pytest
 
 from apple_calendar_mcp.calendar_bridge import CalendarBridge, CalendarBridgeError
+
+_EVENT_PAYLOAD = {
+    "event_id": "event-123",
+    "title": "Planning",
+    "calendar_id": "calendar-1",
+    "calendar_name": "Work",
+    "start": "2026-03-27T10:00:00-05:00",
+    "end": "2026-03-27T10:30:00-05:00",
+    "all_day": False,
+}
+
+
+def _capture_bridge(monkeypatch, captured: dict[str, object], response: dict[str, object] | None = None) -> CalendarBridge:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        if command == "calendar-access-status":
+            return {"status": "authorized", "can_read_events": True, "can_write_events": True}
+        if command == "list-calendar-calendars":
+            return {"items": [{"calendar_id": "calendar-1", "title": "Work", "allows_content_modifications": True}]}
+        captured["command"] = command
+        captured["request"] = json.loads(args[-1])
+        return {**_EVENT_PAYLOAD, **(response or {})}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    return bridge
 
 
 def test_list_events_normalizes_event_ids(monkeypatch) -> None:
@@ -147,7 +174,73 @@ def test_delete_event_falls_back_on_event_not_found(monkeypatch) -> None:
     monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
     monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
 
-    assert bridge.delete_event("applescript-uid-1") is True
+    assert bridge.delete_event("applescript-uid-1").deleted is True
+
+
+def test_not_found_skips_jxa_fallback_with_full_read_access(monkeypatch) -> None:
+    # Live repro: with full Calendar access, getting or deleting an event that
+    # no longer exists retried through JXA, which scanned every calendar and
+    # returned APPLESCRIPT_FALLBACK_TIMEOUT instead of EVENT_NOT_FOUND.
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        if command == "calendar-access-status":
+            return {"status": "full_access", "can_read_events": True, "can_write_events": True}
+        raise CalendarBridgeError("EVENT_NOT_FOUND", "missing")
+
+    def fail_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        raise AssertionError("JXA fallback must not run when native read access is confirmed")
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", fail_jxa)
+
+    for call in (lambda: bridge.get_event("E99452A7-8023-4A72-9813-CAA34AE1FF75"),
+                 lambda: bridge.delete_event("E99452A7-8023-4A72-9813-CAA34AE1FF75")):
+        try:
+            call()
+        except CalendarBridgeError as exc:
+            assert exc.error_code == "EVENT_NOT_FOUND"
+        else:
+            raise AssertionError("Expected EVENT_NOT_FOUND")
+
+
+def test_legacy_and_ambiguous_ids_keep_jxa_fallback_with_full_read_access(monkeypatch) -> None:
+    # Older releases issued "applescript::<calendar>::<uid>" ids; they are not
+    # v2 tokens and EventKit can never resolve them, so automation must still
+    # handle them after full access is granted. A Calendar.app UID that the
+    # helper reports as shared by several events also needs automation.
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    native_errors = {
+        "applescript::Work::uid-1": "EVENT_NOT_FOUND",
+        "shared-uid": "EVENT_ID_AMBIGUOUS",
+    }
+    jxa_calls: list[str] = []
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        if command == "calendar-access-status":
+            return {"status": "full_access", "can_read_events": True, "can_write_events": True}
+        raise CalendarBridgeError(native_errors[args[0]], "native miss")
+
+    def fake_run_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        jxa_calls.append(args[0] if args else "")
+        return {
+            "event_id": args[0],
+            "title": "Legacy",
+            "calendar_id": "Work",
+            "calendar_name": "Work",
+            "start": "2026-03-27T15:00:00+00:00",
+            "end": "2026-03-27T15:30:00+00:00",
+            "all_day": False,
+            "location": None,
+            "notes": None,
+        }
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
+
+    for event_id in native_errors:
+        assert bridge.get_event(event_id).title == "Legacy"
+    assert len(jxa_calls) == 2
 
 
 def test_calendar_access_status_reads_helper_payload(monkeypatch) -> None:
@@ -1147,7 +1240,7 @@ def test_jxa_scoped_tokens_avoid_same_uid_in_another_calendar(monkeypatch, tmp_p
     event_id = _listed_ids(bridge)[0]
     assert bridge.get_events([event_id])[event_id].calendar_name == "Work"
     assert bridge.update_event(event_id, title="correct").calendar_name == "Work"
-    assert bridge.delete_event(event_id) is True
+    assert bridge.delete_event(event_id).deleted is True
     assert [write["id"] for write in state["writes"]] == ["work-event", "work-event"]
     assert "update-calendar-event" not in state["native"]
     assert "delete-calendar-event" not in state["native"]
@@ -1474,7 +1567,1063 @@ def test_recurring_events_get_occurrence_ids_in_the_helper():
     source = (package / "apple_pim_bridge.swift").read_text()
 
     assert "event_id: eventID(event)," in source
-    assert source.count("resolveEvent(store: store, eventID: eventID)") == 4
+    # get, batch get, update, delete and delete's survival check.
+    assert source.count("resolveEvent(store: store, eventID: eventID)") == 5
     assert source.count("store.event(withIdentifier:") == 1
-    # Both update and delete describe which occurrence a bare id targets.
-    assert (package / "tools.py").read_text().count("or the first occurrence for a bare id") == 2
+    # An occurrence id already names the occurrence a scoped write starts from.
+    assert "scope == .series || event.isDetached || occurrenceIDParts(eventID) != nil" in source
+
+
+@pytest.mark.parametrize('argument', ['-e', '-s', '--', '-eJSON.stringify({injected:true})'])
+def test_jxa_caller_arguments_never_become_interpreter_options(monkeypatch, argument):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs['timeout']))
+        return subprocess.CompletedProcess(command, 0, stdout='{}', stderr='')
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    bridge._run_jxa('generated script', argument)
+    assert calls == [(['osascript', '-l', 'JavaScript', '-e', 'generated script', '--', argument], 30)]
+
+
+def test_create_event_includes_alarms_in_request(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured, {"alarms": [{"type": "relative", "offset_minutes": -15}]})
+
+    event = bridge.create_event(
+        title="Planning",
+        calendar_id="calendar-1",
+        start_iso="2026-03-27T10:00:00-05:00",
+        end_iso="2026-03-27T10:30:00-05:00",
+        alarms=[{"minutes_before": 15.0}],
+    )
+
+    assert captured["command"] == "create-calendar-event"
+    assert captured["request"]["alarms"] == [{"minutes_before": 15.0}]
+    assert [(a.type, a.offset_minutes) for a in event.alarms] == [("relative", -15)]
+
+
+def test_create_event_omits_alarms_key_when_none(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured)
+
+    bridge.create_event(
+        title="Planning",
+        calendar_id="calendar-1",
+        start_iso="2026-03-27T10:00:00-05:00",
+        end_iso="2026-03-27T10:30:00-05:00",
+    )
+
+    assert "alarms" not in captured["request"]
+
+
+def test_update_event_sends_empty_alarms_to_clear(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured)
+
+    bridge.update_event("event-123", alarms=[])
+
+    assert captured["command"] == "update-calendar-event"
+    assert captured["request"]["alarms"] == []
+
+
+def test_update_event_omits_alarms_key_when_unchanged(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured)
+
+    bridge.update_event("event-123", title="Renamed")
+
+    assert captured["request"] == {"title": "Renamed"}
+
+
+def test_update_event_sends_absolute_alarms(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured, {"alarms": [{"type": "absolute", "absolute": "2026-03-27T09:00:00-05:00"}]})
+
+    event = bridge.update_event("event-123", alarms=[{"absolute_iso": "2026-03-27T09:00:00-05:00"}])
+
+    assert captured["request"]["alarms"] == [{"absolute_iso": "2026-03-27T09:00:00-05:00"}]
+    assert [(a.type, a.absolute) for a in event.alarms] == [
+        ("absolute", "2026-03-27T09:00:00-05:00")
+    ]
+
+
+def test_get_event_reports_location_alarms(monkeypatch) -> None:
+    """Location alarm records retain raw proximity, title, and offset metadata."""
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        return {**_EVENT_PAYLOAD, "alarms": [{
+            "type": "location",
+            "proximity": "leave",
+            "location_title": "Office",
+            "offset_minutes": 22,
+        }]}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+
+    alarm = bridge.get_event("event-123").alarms[0]
+
+    assert alarm.type == "location"
+    assert alarm.proximity == "leave"
+    assert alarm.location_title == "Office"
+    assert alarm.offset_minutes == 22
+
+
+def test_get_event_normalizes_alarms(monkeypatch) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        assert command == "get-calendar-event"
+        return {**_EVENT_PAYLOAD, "alarms": [{"type": "relative", "offset_minutes": -15}, {"type": "absolute", "absolute": "2026-03-27T09:00:00-05:00"}]}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+
+    event = bridge.get_event("event-123")
+
+    assert [a.type for a in event.alarms] == ["relative", "absolute"]
+    assert event.alarms[0].offset_minutes == -15
+    assert event.alarms[1].absolute == "2026-03-27T09:00:00-05:00"
+
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+@pytest.mark.parametrize("alarms", [None, [], [{"minutes_before": 15}]])
+@pytest.mark.parametrize("error_code", ["PERMISSION_DENIED", "CALENDAR_NOT_FOUND", "EVENT_NOT_FOUND"])
+def test_alarm_mutation_fallback_is_explicit(monkeypatch, operation, alarms, error_code) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    fallback_calls = []
+
+    def fail_native(command, *args):
+        raise CalendarBridgeError(error_code, "native unavailable")
+
+    def fallback(*args, **kwargs):
+        fallback_calls.append((args, kwargs))
+        return dict(_EVENT_PAYLOAD)
+
+    monkeypatch.setattr(bridge, "_run_helper", fail_native)
+    monkeypatch.setattr(bridge, "_fallback_create_event", fallback)
+    monkeypatch.setattr(bridge, "_fallback_update_event", fallback)
+
+    def mutate():
+        if operation == "create":
+            return bridge.create_event(
+                title="Planning", calendar_id="calendar-1",
+                start_iso=_EVENT_PAYLOAD["start"], end_iso=_EVENT_PAYLOAD["end"], alarms=alarms,
+            )
+        return bridge.update_event("event-123", title="Planning", alarms=alarms)
+
+    assert mutate().event_id == "event-123"
+    assert len(fallback_calls) == 1
+    assert fallback_calls[0][1]["alarms"] == alarms
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_direct_bridge_rejects_overflowing_alarm_before_helper(monkeypatch, operation) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def unexpected(*args):
+        raise AssertionError("invalid alarm must be rejected before helper invocation")
+
+    monkeypatch.setattr(bridge, "_run_helper", unexpected)
+    with pytest.raises(ValueError):
+        if operation == "create":
+            bridge.create_event(
+                title="Planning", calendar_id="calendar-1",
+                start_iso=_EVENT_PAYLOAD["start"], end_iso=_EVENT_PAYLOAD["end"],
+                alarms=[{"minutes_before": 10**400}],
+            )
+        else:
+            bridge.update_event("event-123", alarms=[{"minutes_before": 10**400}])
+
+_ALARM_COLLECTION_STUB = r'''
+function alarmCollection(values) {
+  const collection = function () { return values.slice(); };
+  collection.push = function (alarm) {
+    alarm.delete = function () { values.splice(values.indexOf(alarm), 1); };
+    values.push(alarm);
+  };
+  values.slice().forEach(function (alarm) { alarm.delete = function () { values.splice(values.indexOf(alarm), 1); }; });
+  return collection;
+}
+function makeAlarm(properties) {
+  return {
+    triggerDate: function () { return properties.triggerDate || null; },
+    triggerInterval: function () { return properties.triggerInterval || 0; }
+  };
+}
+STUB_EVENT.displayAlarms = alarmCollection([makeAlarm({triggerInterval: -15})]);
+STUB_EVENT.soundAlarms = alarmCollection([]);
+STUB_EVENT.mailAlarms = alarmCollection([]);
+STUB_EVENT.openFileAlarms = alarmCollection([]);
+const alarmApp = Application();
+alarmApp.DisplayAlarm = makeAlarm;
+Application = function () { return alarmApp; };
+'''
+
+
+@pytest.mark.parametrize('alarms,expected', [
+    (None, [('relative', -15, None)]),
+    ([], []),
+    ([{'minutes_before': 30}], [('relative', -30, None)]),
+    ([{'absolute_iso': '2030-10-11T10:00:00Z'}], [('absolute', None, '2030-10-11T10:00:00.000Z')]),
+])
+def test_generated_jxa_alarm_update_preserves_or_sets_initial_alarms(monkeypatch, alarms, expected):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+
+    def run(script, *args, **kwargs):
+        setup = '' if alarms is None else 'STUB_EVENT.displayAlarms = alarmCollection([]);'
+        return _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + script, args[0], args[1])
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    result = bridge._fallback_update_event('event-1', title=None, calendar_id=None, start_iso=None, end_iso=None, notes=None, location=None, all_day=None, alarms=alarms)
+    assert [(a['type'], a.get('offset_minutes'), a.get('absolute')) for a in result['alarms']] == expected
+
+
+def test_native_list_events_preserves_alarm_metadata(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    monkeypatch.setattr(bridge, '_helper_read_blocked', lambda: False)
+    monkeypatch.setattr(bridge, '_run_helper', lambda *args: {'items': [{**_EVENT_PAYLOAD, 'alarms': [{'type': 'relative', 'offset_minutes': -15}]}]})
+    assert bridge.list_events('2030-10-11T00:00:00Z', '2030-10-12T00:00:00Z')[0].alarms[0].offset_minutes == -15
+
+@pytest.mark.parametrize('end,start', [
+    ('2026-03-27T13:00:00Z', None),
+    (None, 'not-a-date'),
+])
+@pytest.mark.parametrize('alarms', [[], [{'minutes_before': 30}]])
+def test_failed_time_validation_preserves_existing_alarms(monkeypatch, end, start, alarms):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+    def run(script, *args, **kwargs):
+        wrapped = script + '''
+const updateEvent = run;
+run = function(argv) {
+  const result = JSON.parse(updateEvent(argv));
+  result.originals = eventAlarms(STUB_EVENT);
+  return JSON.stringify(result);
+};
+'''
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + wrapped, args[0], args[1])
+        observed.append(result['originals'])
+        return result
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title='Must not change', calendar_id=None, start_iso=start, end_iso=end, notes=None, location=None, all_day=None, alarms=alarms)
+    assert error.value.error_code == 'INVALID_INPUT'
+    assert observed == [[{'type': 'relative', 'offset_minutes': -15}]]
+
+
+@pytest.mark.parametrize('kind', ['displayAlarms', 'soundAlarms', 'mailAlarms', 'openFileAlarms'])
+@pytest.mark.parametrize('alarms', [[], [{'minutes_before': 30}]])
+def test_fallback_existing_alarm_edit_rejects_before_any_event_mutation(monkeypatch, kind, alarms):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = 'STUB_EVENT.displayAlarms = alarmCollection([]);' + f'STUB_EVENT.{kind} = alarmCollection([makeAlarm({{triggerInterval:-15}})]);'
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  const before = eventRecord(STUB_CALENDAR,STUB_EVENT);
+  const result = JSON.parse(update(argv));
+  result.before = before;
+  result.after = eventRecord(STUB_CALENDAR,STUB_EVENT);
+  return JSON.stringify(result);
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1])
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title='Must not change', calendar_id=None,
+            start_iso='2026-03-28T13:30:00Z', end_iso='2026-03-28T14:30:00Z',
+            notes='Must not change', location='Must not change', all_day=True, alarms=alarms)
+    assert error.value.error_code == 'ALARM_EDIT_REQUIRES_NATIVE'
+    assert 'EventKit' in error.value.suggestion
+    assert observed[0]['before'] == observed[0]['after']
+
+
+@pytest.mark.parametrize('collection', ['throw new Error("cannot read alarms");', 'return null;', 'return {};'])
+def test_unknown_alarm_collection_rejects_before_other_fields_change(monkeypatch, collection):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = 'STUB_EVENT.displayAlarms = function() {' + collection + '};'
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  const result = JSON.parse(update(argv));
+  result.title = STUB_EVENT.summary();
+  return JSON.stringify(result);
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1])
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title='Must not change', calendar_id=None,
+            start_iso=None, end_iso=None, notes=None, location=None, all_day=None, alarms=[])
+    assert error.value.error_code == 'ALARM_EDIT_REQUIRES_NATIVE'
+    assert observed[0]['title'] == 'Standup'
+
+
+def test_jxa_constructs_each_initial_alarm_immediately_before_push(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+
+    def run(script, *args, **kwargs):
+        setup = """
+STUB_EVENT.displayAlarms = alarmCollection([]);
+let pending = false;
+const push = STUB_EVENT.displayAlarms.push;
+alarmApp.DisplayAlarm = function(properties) {
+  if (pending) { throw new Error("Multiple unsaved JXA alarm proxies"); }
+  pending = true;
+  return makeAlarm(properties);
+};
+STUB_EVENT.displayAlarms.push = function(alarm) { push(alarm); pending = false; };
+"""
+        return _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + script, args[0], args[1])
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    result = bridge._fallback_update_event('event-1', title=None, calendar_id=None, start_iso=None,
+        end_iso=None, notes=None, location=None, all_day=None, alarms=[{'minutes_before':15}, {'minutes_before':30}])
+    assert [a['offset_minutes'] for a in result['alarms']] == [-15, -30]
+
+
+@pytest.mark.parametrize("target_present", [True, False])
+@pytest.mark.parametrize("shadow_calendar", ["Work", "Personal"])
+def test_encoded_legacy_shadow_in_any_calendar_is_unknown_and_blocks_writes(monkeypatch, tmp_path, target_present, shadow_calendar):
+    token = _jxa_token()
+    work = [_identity_event(id="left")] if target_present else []
+    personal = []
+    (work if shadow_calendar == "Work" else personal).append(_identity_event(uid=token, id="shadow"))
+    bridge, state = _identity_bridge(monkeypatch, tmp_path, [{"name":"Work","events":work},{"name":"Personal","events":personal}])
+    assert bridge.get_events([token]) == {}
+    for operation in (lambda: bridge.get_event(token), lambda: bridge.update_event(token, title="wrong"), lambda: bridge.delete_event(token)):
+        with pytest.raises(CalendarBridgeError, match="AMBIGUOUS"):
+            operation()
+    assert state["writes"] == []
+
+
+@pytest.mark.parametrize('alarm_state', ['displayAlarms', 'soundAlarms', 'mailAlarms', 'openFileAlarms', 'unreadable', 'unknown'])
+@pytest.mark.parametrize('alarms', [[], [{'minutes_before': 15}]])
+def test_fallback_create_refuses_inherited_or_unknown_alarms_and_deletes_only_new_event(monkeypatch, alarm_state, alarms):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = """
+let createdEvent = null;
+const deletedEvents = [];
+let deletedAlerts = 0;
+STUB_CALENDAR.exists = function() { return true; };
+STUB_CALENDAR.events.push = function(evt) { createdEvent = evt; };
+const createApp = alarmApp;
+createApp.Event = function(properties) {
+  const evt = makeEvent("new-event", properties.summary, properties.startDate, properties.endDate);
+  evt.displayAlarms = alarmCollection([]);
+  evt.soundAlarms = alarmCollection([]);
+  evt.mailAlarms = alarmCollection([]);
+  evt.openFileAlarms = alarmCollection([]);
+  evt.delete = function() { deletedEvents.push("new-event"); };
+"""
+        if alarm_state == 'unreadable':
+            setup += 'evt.displayAlarms = function() {throw new Error("cannot read alarms");};'
+        elif alarm_state == 'unknown':
+            setup += 'evt.displayAlarms = function() {return null;};'
+        else:
+            setup += f'evt.{alarm_state} = alarmCollection([makeAlarm({{triggerInterval:-15}})]);'
+            setup += f'evt.{alarm_state}().forEach(a => a.delete = function() {{deletedAlerts++;throw new Error("must not delete inherited alert");}});'
+        setup += 'return evt;};'
+        wrapped = script + """
+const create = run;
+run = function(argv) {
+  const result = JSON.parse(create(argv));
+  result.deletedEvents = deletedEvents;
+  result.deletedAlerts = deletedAlerts;
+  result.existingTitle = STUB_EVENT.summary();
+  return JSON.stringify(result);
+};
+"""
+        node = shutil.which('node')
+        if node is None:
+            pytest.skip('node is required to execute the generated JXA create script')
+        with tempfile.TemporaryDirectory() as directory:
+            harness = Path(directory) / 'create.js'
+            harness.write_text(_JXA_CALENDAR_STUB + _ALARM_COLLECTION_STUB + setup + wrapped + '\nconsole.log(run(process.argv.slice(2)));\n')
+            completed = subprocess.run([node, str(harness), *args], capture_output=True, text=True, check=False)
+        assert completed.returncode == 0, completed.stderr
+        result = json.loads(completed.stdout)
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_create_event(title='New fixture', calendar_id='Work',
+            start_iso='2030-10-11T12:00:00Z', end_iso='2030-10-11T13:00:00Z',
+            notes=None, location=None, all_day=False, alarms=alarms)
+    assert error.value.error_code == 'ALARM_EDIT_REQUIRES_NATIVE'
+    assert observed[0]['deletedEvents'] == ['new-event']
+    assert observed[0]['deletedAlerts'] == 0
+    assert observed[0]['existingTitle'] == 'Standup'
+
+
+def test_fallback_create_cleanup_failure_reports_unknown_outcome(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: subprocess.CompletedProcess(
+        command, 1, '', 'EVENT_CREATE_CLEANUP_FAILED: ALARM_EDIT_REQUIRES_NATIVE; cleanup: failed'))
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_create_event(title='New fixture', calendar_id='Work',
+            start_iso='2030-10-11T12:00:00Z', end_iso='2030-10-11T13:00:00Z',
+            notes=None, location=None, all_day=False, alarms=[])
+    assert error.value.error_code == 'EVENT_CREATE_CLEANUP_FAILED'
+    assert 'unknown' in error.value.suggestion
+
+
+@pytest.mark.parametrize('field', ['summary', 'startDate', 'endDate', 'location', 'description', 'alldayEvent', 'record'])
+def test_fallback_combined_alarm_edit_rejects_before_failing_field_or_record_operation(monkeypatch, field):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = """
+STUB_EVENT.displayAlarms = alarmCollection([]);
+const rejectingEvent = new Proxy(STUB_EVENT, {
+  get: function(target, key) {
+    if (REJECTED_FIELD === "record" && key === "description") {
+      return function() { throw new Error("Calendar rejected field assignment"); };
+    }
+    return Reflect.get(target, key);
+  },
+  set: function(target, key, value) {
+    if (key === REJECTED_FIELD) { throw new Error("Calendar rejected field assignment"); }
+    return Reflect.set(target, key, value);
+  }
+});
+STUB_CALENDAR.events.whose = function(query) {
+  return function() { return STUB_EVENT.uid() === query.uid ? [rejectingEvent] : []; };
+};
+""".replace('REJECTED_FIELD', json.dumps(field))
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  let failure = null;
+  let result;
+  try { result = JSON.parse(update(argv)); } catch(error) { failure = error.message; }
+  return JSON.stringify({...(result || {__error__: "ASSIGNMENT_FAILED"}), failure: failure, alarms: eventAlarms(STUB_EVENT), title: STUB_EVENT.summary()});
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1])
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError):
+        bridge._fallback_update_event('event-1', title='Updated', calendar_id=None,
+            start_iso='2026-03-28T13:30:00Z', end_iso='2026-03-28T14:30:00Z',
+            notes='Updated', location='Updated', all_day=True, alarms=[{'minutes_before':15}])
+    assert observed[0]['failure'] is None
+    assert observed[0]['__error__'] == 'ALARM_EDIT_REQUIRES_NATIVE'
+    assert observed[0]['title'] == 'Standup'
+    assert observed[0]['alarms'] == []
+
+
+def test_fallback_alarm_push_failure_does_not_persist_combined_field_edit(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = """
+STUB_EVENT.displayAlarms = alarmCollection([]);
+STUB_EVENT.displayAlarms.push = function() { throw new Error("Calendar rejected alarm push"); };
+"""
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  let result;
+  try { result = JSON.parse(update(argv)); }
+  catch(error) { result = {__error__: "ALARM_PUSH_FAILED"}; }
+  result.title = STUB_EVENT.summary();
+  result.alarms = eventAlarms(STUB_EVENT);
+  return JSON.stringify(result);
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1])
+        observed.append(result)
+        return result
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title='Changed', calendar_id=None,
+            start_iso=None, end_iso=None, notes=None, location=None, all_day=None,
+            alarms=[{'minutes_before':15}])
+    assert observed[0]['title'] == 'Standup'
+    assert observed[0]['alarms'] == []
+    assert error.value.error_code == 'ALARM_EDIT_REQUIRES_NATIVE'
+
+
+@pytest.mark.parametrize('field,value', [
+    ('title', 'Standup'), ('start_iso', '2026-03-27T13:30:00Z'),
+    ('end_iso', '2026-03-27T14:30:00Z'), ('notes', ''), ('location', ''), ('all_day', False),
+])
+@pytest.mark.parametrize('alarms', [[], [{'minutes_before':15}]])
+def test_fallback_combined_noop_field_values_still_require_native(monkeypatch, field, value, alarms):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  const before = eventRecord(STUB_CALENDAR, STUB_EVENT);
+  const result = JSON.parse(update(argv));
+  result.before = before; result.after = eventRecord(STUB_CALENDAR, STUB_EVENT);
+  return JSON.stringify(result);
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + 'STUB_EVENT.displayAlarms = alarmCollection([]);' + wrapped, args[0], args[1])
+        observed.append(result)
+        return result
+
+    fields = dict(title=None, calendar_id=None, start_iso=None, end_iso=None, notes=None, location=None, all_day=None)
+    fields[field] = value
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', **fields, alarms=alarms)
+    assert error.value.error_code == 'ALARM_EDIT_REQUIRES_NATIVE'
+    assert observed[0]['before'] == observed[0]['after']
+
+
+@pytest.mark.parametrize('alarms', [[], [{'minutes_before':15}]])
+def test_fallback_alarm_only_request_accepts_verified_empty_collections(monkeypatch, alarms):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    monkeypatch.setattr(bridge, '_run_jxa', lambda script, *args, **kwargs:
+        _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + 'STUB_EVENT.displayAlarms = alarmCollection([]);' + script, args[0], args[1]))
+    result = bridge._fallback_update_event('event-1', title=None, calendar_id='Work',
+        start_iso=None, end_iso=None, notes=None, location=None, all_day=None, alarms=alarms)
+    assert result['title'] == 'Standup'
+    assert len(result['alarms']) == len(alarms)
+
+
+def test_fallback_partial_alarm_insertion_preserves_unowned_alerts_and_reports_unknown(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+
+    def run(script, *args, **kwargs):
+        setup = """
+STUB_EVENT.displayAlarms = alarmCollection([]);
+let deletes = 0; let pushes = 0;
+const pushDisplay = STUB_EVENT.displayAlarms.push;
+STUB_EVENT.displayAlarms.push = function(alarm) {
+  pushes++;
+  if (pushes === 1) {
+    pushDisplay(alarm);
+    const outsideDisplay = makeAlarm({triggerInterval:-5});
+    pushDisplay(outsideDisplay); outsideDisplay.delete = function() {deletes++;};
+    for (const kind of ["soundAlarms", "mailAlarms", "openFileAlarms"]) {
+      const outside = makeAlarm({triggerInterval:-10});
+      STUB_EVENT[kind].push(outside); outside.delete = function() {deletes++;};
+    }
+    alarm.delete = function() {deletes++;};
+  } else { throw new Error("provider rejected second display alarm"); }
+};
+"""
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  let failure = null;
+  try {update(argv);} catch(error) {failure = error.message;}
+  return JSON.stringify({failure: failure, deletes: deletes, title: STUB_EVENT.summary(),
+    counts: ["displayAlarms", "soundAlarms", "mailAlarms", "openFileAlarms"].map(k => readAlarmCollection(STUB_EVENT,k).length)});
+};
+"""
+        result = _run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1])
+        observed.append(result)
+        raise CalendarBridgeError('ALARM_INSERT_STATUS_UNKNOWN', result['failure'])
+
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title=None, calendar_id=None,
+            start_iso=None, end_iso=None, notes=None, location=None, all_day=None,
+            alarms=[{'minutes_before':15}, {'minutes_before':30}])
+    assert error.value.error_code == 'ALARM_INSERT_STATUS_UNKNOWN'
+    assert observed[0]['failure'].startswith('ALARM_INSERT_STATUS_UNKNOWN')
+    assert observed[0]['deletes'] == 0
+    assert observed[0]['counts'] == [2,1,1,1]
+    assert observed[0]['title'] == 'Standup'
+
+
+@pytest.mark.parametrize('failure_code', ['APPLESCRIPT_FALLBACK_TIMEOUT', 'APPLESCRIPT_FALLBACK_FAILED', 'INVALID_HELPER_OUTPUT'])
+def test_fallback_update_execution_failure_reports_unknown_outcome_before_retry(monkeypatch, failure_code):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    def fail(*args, **kwargs):
+        raise CalendarBridgeError(failure_code, 'interrupted after possible write', 'retry')
+    monkeypatch.setattr(bridge, '_run_jxa', fail)
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1', title=None, calendar_id=None,
+            start_iso=None, end_iso=None, notes=None, location=None, all_day=None,
+            alarms=[{'minutes_before':15}])
+    assert error.value.error_code == failure_code
+    assert 'unknown' in error.value.suggestion.lower()
+    assert 'inspect' in error.value.suggestion.lower()
+    assert 'before' in error.value.suggestion.lower()
+
+
+def test_alarm_only_record_read_failure_happens_before_alert_insertion(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    observed = []
+    def run(script, *args, **kwargs):
+        setup = """
+STUB_EVENT.displayAlarms = alarmCollection([]);
+const unreadableEvent = new Proxy(STUB_EVENT, {
+  get: function(target,key) {
+    if (key === "description") {return function() {throw new Error("record read failed");};}
+    return Reflect.get(target,key);
+  }
+});
+STUB_CALENDAR.events.whose = function(query) {return function() {return STUB_EVENT.uid() === query.uid ? [unreadableEvent] : [];};};
+"""
+        wrapped = script + """
+const update = run;
+run = function(argv) {
+  let failure = null;
+  try {update(argv);} catch(error) {failure=error.message;}
+  return JSON.stringify({failure:failure,alarms:eventAlarms(STUB_EVENT)});
+};
+"""
+        observed.append(_run_jxa_update_in_node(_ALARM_COLLECTION_STUB + setup + wrapped, args[0], args[1]))
+        raise CalendarBridgeError('APPLESCRIPT_FALLBACK_FAILED','record read failed')
+    monkeypatch.setattr(bridge, '_run_jxa', run)
+    with pytest.raises(CalendarBridgeError):
+        bridge._fallback_update_event('event-1',title=None,calendar_id=None,start_iso=None,end_iso=None,
+            notes=None,location=None,all_day=None,alarms=[{'minutes_before':15}])
+    assert observed == [{'failure':'record read failed','alarms':[]}]
+
+
+def test_jxa_alarm_insertion_failure_returns_structured_unknown_outcome(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    monkeypatch.setattr(subprocess, 'run', lambda command, **kwargs: subprocess.CompletedProcess(
+        command,1,'','ALARM_INSERT_STATUS_UNKNOWN: Calendar rejected push'))
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1',title=None,calendar_id=None,start_iso=None,end_iso=None,
+            notes=None,location=None,all_day=None,alarms=[{'minutes_before':15}])
+    assert error.value.error_code == 'ALARM_INSERT_STATUS_UNKNOWN'
+    assert 'unknown' in error.value.suggestion
+    assert 'No individual alerts were deleted' in error.value.suggestion
+
+
+def test_empty_fallback_mutation_output_reports_unknown_outcome(monkeypatch):
+    bridge = CalendarBridge(Path('/tmp/source.swift'), Path('/tmp/helper'))
+    monkeypatch.setattr(bridge, '_run_jxa', lambda *args, **kwargs: {})
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge._fallback_update_event('event-1',title=None,calendar_id=None,start_iso=None,end_iso=None,
+            notes=None,location=None,all_day=None,alarms=[{'minutes_before':15}])
+    assert error.value.error_code == 'INVALID_HELPER_OUTPUT'
+    assert 'unknown' in error.value.suggestion
+
+
+# Issue #41: calendar names must resolve to native EventKit identifiers.
+_NATIVE_CALENDARS = [
+    {"calendar_id": "native-termine", "title": "Termine", "source_title": "iCloud", "allows_content_modifications": True},
+    {"calendar_id": "native-work-icloud", "title": "Work", "source_title": "iCloud", "allows_content_modifications": True},
+    {"calendar_id": "native-work-google", "title": "Work", "source_title": "Google", "allows_content_modifications": True},
+    {"calendar_id": "native-holidays", "title": "Holidays", "source_title": "Subscribed", "allows_content_modifications": False},
+]
+
+
+def _native_name_bridge(monkeypatch, calls: list[tuple[str, dict[str, object] | None]]) -> CalendarBridge:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        request = json.loads(args[-1]) if args and args[-1].startswith("{") else None
+        calls.append((command, request))
+        if command == "calendar-access-status":
+            return {"status": "authorized", "can_read_events": True, "can_write_events": True}
+        if command == "list-calendar-calendars":
+            return {"items": _NATIVE_CALENDARS}
+        target = (request or {}).get("calendar_id")
+        if target is not None and target not in {item["calendar_id"] for item in _NATIVE_CALENDARS}:
+            raise CalendarBridgeError("CALENDAR_NOT_FOUND", f"No calendar matched '{target}'.")
+        return {**_EVENT_PAYLOAD, "event_id": "native-event-1", "calendar_id": target or "native-termine",
+                "calendar_name": "Termine", "alarms": [
+                    {"type": "relative", "offset_minutes": -alarm["minutes_before"]}
+                    for alarm in (request or {}).get("alarms", [])
+                ]}
+
+    def unexpected_jxa(*args, **kwargs):
+        raise AssertionError("Calendar automation must not run when EventKit can resolve the name")
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", unexpected_jxa)
+    return bridge
+
+
+@pytest.mark.parametrize("name", ["Termine", "  termine ", "TERMINE"])
+def test_create_event_resolves_calendar_name_to_native_identifier(monkeypatch, name) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    event = bridge.create_event(
+        title="Apple-MCPs test", calendar_id=name,
+        start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00",
+        alarms=[{"minutes_before": 15}],
+    )
+
+    creates = [request for command, request in calls if command == "create-calendar-event"]
+    assert creates == [{**creates[0], "calendar_id": "native-termine"}]
+    assert creates[0]["alarms"] == [{"minutes_before": 15}]
+    assert event.event_id == "native-event-1"
+
+
+def test_update_event_resolves_destination_name_and_replaces_or_clears_alarms_natively(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    replaced = bridge.update_event("native-event-1", calendar_id="termine", alarms=[{"minutes_before": 30}])
+    cleared = bridge.update_event("native-event-1", calendar_id="Termine", alarms=[])
+
+    updates = [request for command, request in calls if command == "update-calendar-event"]
+    assert [request["calendar_id"] for request in updates] == ["native-termine", "native-termine"]
+    assert [request["alarms"] for request in updates] == [[{"minutes_before": 30}], []]
+    assert [(alarm.type, alarm.offset_minutes) for alarm in replaced.alarms] == [("relative", -30)]
+    assert cleared.alarms == []
+
+
+def test_native_calendar_identifier_still_wins_over_titles(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    bridge.create_event(title="x", calendar_id="native-work-google",
+                        start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00")
+
+    assert [request["calendar_id"] for command, request in calls if command == "create-calendar-event"] == ["native-work-google"]
+
+
+def test_exact_title_wins_over_case_insensitive_match() -> None:
+    from apple_calendar_mcp.calendar_bridge import match_calendar
+    from apple_calendar_mcp.models import CalendarInfo
+
+    calendars = [CalendarInfo(calendar_id="a", name="Work"), CalendarInfo(calendar_id="b", name="work")]
+
+    assert match_calendar(calendars, "work").calendar_id == "b"
+    with pytest.raises(CalendarBridgeError) as excinfo:
+        match_calendar(calendars, "WORK")
+    assert excinfo.value.error_code == "AMBIGUOUS_CALENDAR"
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+def test_ambiguous_calendar_name_is_rejected_before_any_write(monkeypatch, operation) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    with pytest.raises(CalendarBridgeError) as excinfo:
+        if operation == "create":
+            bridge.create_event(title="x", calendar_id="work",
+                                start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00")
+        else:
+            bridge.update_event("native-event-1", calendar_id="Work", alarms=[])
+
+    assert excinfo.value.error_code == "AMBIGUOUS_CALENDAR"
+    assert "native-work-icloud" in excinfo.value.message and "native-work-google" in excinfo.value.message
+    assert "iCloud" in excinfo.value.message and "Google" in excinfo.value.message
+    assert "calendar_id" in (excinfo.value.suggestion or "")
+    assert {command for command, _ in calls} == {"calendar-access-status", "list-calendar-calendars"}
+
+
+def test_unknown_calendar_name_points_to_calendar_list_without_automation(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    with pytest.raises(CalendarBridgeError) as excinfo:
+        bridge.create_event(title="x", calendar_id="Nonexistent",
+                            start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00")
+
+    assert excinfo.value.error_code == "CALENDAR_NOT_FOUND"
+    assert "calendar_list_calendars" in (excinfo.value.suggestion or "")
+    assert "create-calendar-event" not in {command for command, _ in calls}
+
+
+def test_read_only_calendar_name_is_rejected_before_any_write(monkeypatch) -> None:
+    calls: list[tuple[str, dict[str, object] | None]] = []
+    bridge = _native_name_bridge(monkeypatch, calls)
+
+    with pytest.raises(CalendarBridgeError) as excinfo:
+        bridge.create_event(title="x", calendar_id="holidays",
+                            start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00")
+
+    assert excinfo.value.error_code == "CALENDAR_READ_ONLY"
+    assert "create-calendar-event" not in {command for command, _ in calls}
+
+
+def test_calendar_name_uses_automation_when_eventkit_cannot_read_calendars(monkeypatch) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    commands: list[str] = []
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        commands.append(command)
+        if command == "calendar-access-status":
+            return {"status": "write_only", "can_read_events": False, "can_write_events": True}
+        raise CalendarBridgeError("CALENDAR_NOT_FOUND", "No calendar matched 'Termine'.")
+
+    jxa_args: list[tuple[str, ...]] = []
+
+    def fake_run_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        jxa_args.append(args)
+        return {**_EVENT_PAYLOAD, "event_id": "applescript-uid-1", "calendar_id": args[0], "calendar_name": args[0]}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
+
+    event = bridge.create_event(title="x", calendar_id="Termine",
+                                start_iso="2028-06-01T09:00:00+00:00", end_iso="2028-06-01T09:30:00+00:00")
+
+    assert "list-calendar-calendars" not in commands
+    assert jxa_args[0][0] == "Termine"
+    assert event.event_id == "applescript-uid-1"
+
+
+def test_delete_event_sends_the_scope_and_reports_what_was_deleted(monkeypatch) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    sent: list[tuple[str, ...]] = []
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        sent.append((command, *args))
+        return {"deleted": True, "object_id": "series-1", "scope": "occurrence", "occurrence_start": "2026-11-17T16:00:00Z"}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+
+    result = bridge.delete_event("series-1", scope="occurrence", occurrence_start_iso="2026-11-17T16:00:00Z")
+
+    assert result == (True, "occurrence", "2026-11-17T16:00:00Z")
+    assert sent[0][0] == "delete-calendar-event"
+    assert json.loads(sent[0][2]) == {"scope": "occurrence", "occurrence_start": "2026-11-17T16:00:00Z"}
+
+
+def test_unscoped_write_to_a_series_is_not_retried_through_automation(monkeypatch) -> None:
+    # Issue #79: the old helper "deleted" one occurrence and reported success.
+    # Its refusal now has to reach the caller instead of falling back to JXA.
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        raise CalendarBridgeError("RECURRING_EVENT_SCOPE_REQUIRED", "'Standup' repeats, so nothing was deleted.")
+
+    def fake_run_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        raise AssertionError("a recurring-scope refusal must not fall back to automation")
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
+
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge.delete_event("series-1")
+    assert error.value.error_code == "RECURRING_EVENT_SCOPE_REQUIRED"
+
+
+def _automation_bridge(monkeypatch, *, recurring: bool) -> tuple[CalendarBridge, list[str]]:
+    """A bridge whose native helper is denied, so every write goes through automation."""
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    mutations: list[str] = []
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        raise CalendarBridgeError("PERMISSION_DENIED", "no access")
+
+    def fake_run_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        # Mirrors the scripts' guard: a write to a repeating event stops before mutating.
+        deleting = ".delete()" in script
+        assert "refusesRepeatingWrite(found.event, " in script
+        if recurring:
+            return {"__error__": "RECURRING_SCOPE_NEEDS_NATIVE"}
+        mutations.append("delete" if deleting else "update")
+        return {"deleted": True} if deleting else dict(_EVENT_PAYLOAD)
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+    monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
+    return bridge, mutations
+
+
+def test_automation_ignores_scope_for_events_that_do_not_repeat(monkeypatch) -> None:
+    # The scope parameter is documented as ignored for non-repeating events, and
+    # its discovery example passes one, so automation users must not be refused.
+    for event_id in ("event-1", "applescript::v2::token"):
+        bridge, mutations = _automation_bridge(monkeypatch, recurring=False)
+        assert bridge.delete_event(event_id, scope="occurrence").deleted is True
+        bridge.update_event(event_id, title="Sync", scope="occurrence")
+        assert mutations == ["delete", "update"]
+
+
+def test_automation_cannot_apply_a_recurring_scope(monkeypatch) -> None:
+    bridge, mutations = _automation_bridge(monkeypatch, recurring=True)
+
+
+    for event_id in ("series-1", "applescript::v2::token"):
+        with pytest.raises(CalendarBridgeError) as error:
+            bridge.delete_event(event_id, scope="series")
+        assert error.value.error_code == "UNSUPPORTED_OPERATION"
+        with pytest.raises(CalendarBridgeError) as error:
+            bridge.update_event(event_id, title="Sync", scope="series")
+        assert error.value.error_code == "UNSUPPORTED_OPERATION"
+    assert mutations == []
+
+
+def test_automation_refuses_an_unscoped_write_to_a_repeating_event(monkeypatch) -> None:
+    # Automation acts on the whole series. Without this refusal an agent asked to
+    # cancel one meeting deleted every occurrence, and nobody was asked.
+    bridge, mutations = _automation_bridge(monkeypatch, recurring=True)
+
+    for event_id in ("series-1", "applescript::v2::token"):
+        with pytest.raises(CalendarBridgeError) as error:
+            bridge.delete_event(event_id)
+        assert error.value.error_code == "UNSUPPORTED_OPERATION"
+        assert "Nothing was changed" in error.value.message
+        with pytest.raises(CalendarBridgeError) as error:
+            bridge.update_event(event_id, title="Sync")
+        assert error.value.error_code == "UNSUPPORTED_OPERATION"
+    assert mutations == []
+
+
+def _run_jxa_write_in_node(script: str, *args: str, recurrence: str) -> dict[str, object]:
+    """Run a generated automation write against the stub event; report what it did to the event."""
+    node = shutil.which("node")
+    if node is None:  # pragma: no cover - depends on the developer machine
+        pytest.skip("node is required to execute the generated JXA script")
+
+    harness = (
+        _JXA_CALENDAR_STUB
+        + f"STUB_EVENT.recurrence = {recurrence};\n"
+        + "STUB_EVENT.delete = function () { STUB_EVENT._deleted = true; };\n"
+        + script
+        + "\nconst result = JSON.parse(run(process.argv.slice(2)));\n"
+        + "console.log(JSON.stringify({result: result, deleted: STUB_EVENT._deleted === true, title: STUB_EVENT._summary}));\n"
+    )
+    with tempfile.NamedTemporaryFile("w", suffix=".js", delete=False) as handle:
+        handle.write(harness)
+        harness_path = handle.name
+    completed = subprocess.run([node, harness_path, *args], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr
+    return json.loads(completed.stdout.strip())
+
+
+_REPEATS = 'function () { return "FREQ=WEEKLY;INTERVAL=1"; }'
+_DOES_NOT_REPEAT = 'function () { return ""; }'
+_CANNOT_SAY = 'function () { throw new Error("recurrence is not readable"); }'
+
+
+def _generated_automation_scripts(monkeypatch) -> dict[str, str]:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    scripts: dict[str, str] = {}
+
+    def fake_run_jxa(script: str, *args: str, timeout: int | None = None) -> dict[str, object]:
+        scripts["delete" if "found.event.delete()" in script else "update"] = script
+        return {"deleted": True, **_EVENT_PAYLOAD}
+
+    monkeypatch.setattr(bridge, "_run_jxa", fake_run_jxa)
+    bridge._fallback_delete_event("event-1")
+    bridge._fallback_update_event(
+        "event-1", title="Renamed", calendar_id=None, start_iso=None, end_iso=None, notes=None, location=None, all_day=None,
+    )
+    return scripts
+
+
+@pytest.mark.parametrize("scoped", [False, True])
+def test_generated_automation_scripts_leave_a_repeating_event_untouched(monkeypatch, scoped: bool) -> None:
+    # Executes the real generated scripts, so the guard itself is under test and
+    # not a Python copy of it.
+    scripts = _generated_automation_scripts(monkeypatch)
+    fields = json.dumps({"scoped": scoped, "title": "Renamed", "calendar_id": None, "start": None, "end": None,
+                         "notes": None, "location": None, "all_day": None, "alarms": None})
+
+    deleted = _run_jxa_write_in_node(scripts["delete"], "event-1", "scoped" if scoped else "", recurrence=_REPEATS)
+    assert deleted == {"result": {"__error__": "RECURRING_SCOPE_NEEDS_NATIVE"}, "deleted": False, "title": "Standup"}
+
+    updated = _run_jxa_write_in_node(scripts["update"], "event-1", fields, recurrence=_REPEATS)
+    assert updated == {"result": {"__error__": "RECURRING_SCOPE_NEEDS_NATIVE"}, "deleted": False, "title": "Standup"}
+
+
+def test_generated_automation_scripts_still_write_events_that_do_not_repeat(monkeypatch) -> None:
+    scripts = _generated_automation_scripts(monkeypatch)
+    fields = json.dumps({"scoped": False, "title": "Renamed", "calendar_id": None, "start": None, "end": None,
+                         "notes": None, "location": None, "all_day": None, "alarms": None})
+
+    # An event Calendar can't describe is still writable when no scope was asked
+    # for; refusing it would break ordinary edits on setups that never report recurrence.
+    for recurrence in (_DOES_NOT_REPEAT, _CANNOT_SAY):
+        updated = _run_jxa_write_in_node(scripts["update"], "event-1", fields, recurrence=recurrence)
+        assert updated["title"] == "Renamed"
+        assert updated["result"]["title"] == "Renamed"
+        deleted = _run_jxa_write_in_node(scripts["delete"], "event-1", "", recurrence=recurrence)
+        assert deleted["result"] == {"deleted": True}
+        assert deleted["deleted"] is True
+
+
+def test_generated_automation_scripts_refuse_a_scope_when_recurrence_is_unknown(monkeypatch) -> None:
+    scripts = _generated_automation_scripts(monkeypatch)
+
+    deleted = _run_jxa_write_in_node(scripts["delete"], "event-1", "scoped", recurrence=_CANNOT_SAY)
+    assert deleted == {"result": {"__error__": "RECURRING_SCOPE_NEEDS_NATIVE"}, "deleted": False, "title": "Standup"}
+
+
+def test_recurrence_change_is_not_dropped_when_the_native_helper_falls_back(monkeypatch) -> None:
+    # Automation can't write a recurrence rule. The fallback used to run without
+    # it and report the update as done.
+    bridge, mutations = _automation_bridge(monkeypatch, recurring=False)
+
+    with pytest.raises(CalendarBridgeError) as error:
+        bridge.update_event("event-1", title="Sync", recurrence={"frequency": "weekly", "interval": 1})
+
+    assert error.value.error_code == "UNSUPPORTED_OPERATION"
+    assert "automation cannot apply recurrence" in error.value.message
+    assert mutations == []
+
+
+def test_listed_events_say_whether_they_repeat(monkeypatch) -> None:
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
+        if command == "calendar-access-status":
+            return {"status": "full_access", "can_read_events": True, "can_write_events": True}
+        return {"items": [{**_EVENT_PAYLOAD, "recurring": True}, {**_EVENT_PAYLOAD, "event_id": "single", "recurring": False}]}
+
+    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
+
+    events = bridge.list_events("2026-03-27T00:00:00-05:00", "2026-03-28T00:00:00-05:00")
+    assert [event.recurring for event in events] == [True, False]
+
+
+def test_date_only_recurrence_end_includes_that_day(monkeypatch) -> None:
+    # Issue #79: a weekly series ending "2026-11-24" lost its 10:00 occurrence on
+    # the 24th, because EventKit stopped the rule at local midnight that morning.
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured)
+    bridge.create_event(
+        title="Standup",
+        calendar_id="calendar-1",
+        start_iso="2026-11-03T10:00:00-06:00",
+        end_iso="2026-11-03T10:30:00-06:00",
+        recurrence={"frequency": "weekly", "interval": 1, "end_date": "2026-11-24"},
+    )
+    request = captured["request"]
+    assert isinstance(request, dict)
+    end = datetime.fromisoformat(request["recurrence"]["end_date"])
+    assert end.tzinfo is not None
+    assert (end.date(), end.time()) == (date(2026, 11, 24), time(23, 59, 59))
+    assert request["recurrence"]["frequency"] == "weekly"
+
+
+def test_update_recurrence_end_date_is_inclusive_but_timestamps_are_kept(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+    bridge = _capture_bridge(monkeypatch, captured)
+    bridge.update_event("event-123", recurrence={"frequency": "daily", "end_date": "2026-12-01"})
+    request = captured["request"]
+    assert isinstance(request, dict)
+    assert datetime.fromisoformat(request["recurrence"]["end_date"]).time() == time(23, 59, 59)
+
+    bridge.update_event("event-123", recurrence={"frequency": "daily", "end_date": "2026-12-01T08:00:00Z"})
+    request = captured["request"]
+    assert isinstance(request, dict)
+    assert request["recurrence"]["end_date"] == "2026-12-01T08:00:00Z"

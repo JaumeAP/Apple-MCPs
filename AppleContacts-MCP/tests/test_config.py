@@ -17,7 +17,7 @@ def test_load_settings_uses_packaged_helper_source(monkeypatch) -> None:
     assert settings.helper_source.name == "contacts_bridge.swift"
     assert settings.helper_source.parent.name == "apple_contacts_mcp"
     assert settings.helper_source.exists()
-    assert settings.helper_binary == Path.home() / ".apple-mcps" / "build" / "apple-contacts-bridge"
+    assert settings.helper_build_dir == Path.home() / ".apple-mcps" / "build"
     assert settings.safety_mode == "safe_manage"
 
 
@@ -43,4 +43,4 @@ def test_load_settings_honours_helper_build_dir(monkeypatch, tmp_path) -> None:
     finally:
         load_settings.cache_clear()
 
-    assert settings.helper_binary == tmp_path / "apple-contacts-bridge"
+    assert settings.helper_build_dir == tmp_path

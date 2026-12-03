@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_context_snapshot(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Context Snapshot
+    """Get System Context Snapshot
 
     Return a richer macOS context snapshot, including battery, frontmost app, and Focus metadata.
 

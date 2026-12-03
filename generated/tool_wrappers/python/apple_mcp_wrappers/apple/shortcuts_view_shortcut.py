@@ -9,7 +9,7 @@ async def shortcuts_view_shortcut(
     client: MCPToolCaller,
     shortcut_name_or_identifier: str
 ) -> Any:
-    """Shortcuts View Shortcut
+    """View Shortcut
 
     Open a shortcut in the Shortcuts app by name or identifier and return its metadata.
 

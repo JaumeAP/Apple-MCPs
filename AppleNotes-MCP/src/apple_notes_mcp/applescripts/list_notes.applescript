@@ -1,3 +1,6 @@
+use framework "Foundation"
+use scripting additions
+
 on run argv
 	set accountFilter to ""
 	set folderFilter to ""
@@ -17,18 +20,7 @@ on run argv
 					if folderFilter is not "" and fldId is not folderFilter then
 						-- skip
 					else
-						set folderItems to missing value
-						try
-							set folderItems to my folder_notes_json(accId, accName, fldId, fldName, fld)
-						end try
-						if folderItems is missing value then
-							-- Bulk fetch failed: fall back to per-note property reads.
-							set folderItems to {}
-							repeat with n in notes of fld
-								set end of folderItems to my note_json(accId, accName, fldId, fldName, n)
-							end repeat
-						end if
-						set jsonItems to jsonItems & folderItems
+						set jsonItems to jsonItems & my folder_notes_json(accId, accName, fldId, fldName, fld)
 					end if
 				end repeat
 			end if
@@ -36,6 +28,77 @@ on run argv
 	end tell
 	return "{" & quote & "items" & quote & ":[" & my join_list(jsonItems, ",") & "]}"
 end run
+
+on folder_notes_json(accountId, accountName, folderId, folderName, fld)
+	-- Read each property for every note of the folder in one Apple Event.
+	-- Reading per note costs one event per property per note, which timed out
+	-- on large stores. The id list is read again at the end; if the folder
+	-- changed in between, the columns may not line up, so retry.
+	repeat 3 times
+		try
+			tell application "Notes"
+				set noteIds to id of every note of fld
+				if (count of noteIds) is 0 then return {}
+				set noteTitles to name of every note of fld
+				set notePlainTexts to plaintext of every note of fld
+				set noteCreatedDates to creation date of every note of fld
+				set noteModifiedDates to modification date of every note of fld
+				set noteSharedValues to shared of every note of fld
+				set noteAttachmentIds to id of every attachment of every note of fld
+				set noteIdsAfter to id of every note of fld
+			end tell
+			set noteCount to count of noteIds
+			set columnsMatch to (count of noteTitles) is noteCount and (count of notePlainTexts) is noteCount and (count of noteCreatedDates) is noteCount and (count of noteModifiedDates) is noteCount and (count of noteSharedValues) is noteCount and (count of noteAttachmentIds) is noteCount
+			considering case
+				set idsStable to noteIdsAfter = noteIds
+			end considering
+			if columnsMatch and idsStable then
+				set folderItems to {}
+				repeat with i from 1 to noteCount
+					set end of folderItems to my note_json_from_values(accountId, accountName, folderId, folderName, item i of noteIds, item i of noteTitles, item i of notePlainTexts, item i of noteCreatedDates, item i of noteModifiedDates, item i of noteSharedValues, item i of noteAttachmentIds)
+				end repeat
+				return folderItems
+			end if
+		end try
+	end repeat
+	-- Fall back to reading note by note.
+	set folderItems to {}
+	tell application "Notes"
+		repeat with n in notes of fld
+			set end of folderItems to my note_json(accountId, accountName, folderId, folderName, n)
+		end repeat
+	end tell
+	return folderItems
+end folder_notes_json
+
+on note_json_from_values(accountId, accountName, folderId, folderName, rawNoteId, rawTitleText, rawPlainText, rawCreatedDate, rawModifiedDate, rawSharedValue, rawAttachmentIds)
+	set noteId to my safe_text(rawNoteId)
+	set titleText to ""
+	set plainText to ""
+	set createdEpoch to 0
+	set modifiedEpoch to 0
+	set sharedValue to false
+	set attachmentCount to 0
+	try
+		set titleText to my safe_text(rawTitleText)
+	end try
+	try
+		set plainText to my safe_text(rawPlainText)
+	end try
+	try
+		set createdEpoch to my date_to_epoch(rawCreatedDate)
+	end try
+	try
+		set modifiedEpoch to my date_to_epoch(rawModifiedDate)
+	end try
+	try
+		set sharedValue to rawSharedValue
+	end try
+	try
+		set attachmentCount to count of rawAttachmentIds
+	end try
+	return my note_record_json(accountId, accountName, folderId, folderName, noteId, titleText, plainText, createdEpoch, modifiedEpoch, sharedValue, attachmentCount)
+end note_json_from_values
 
 on note_json(accountId, accountName, folderId, folderName, n)
 	tell application "Notes" to set rawNoteId to id of n
@@ -71,58 +134,11 @@ on note_json(accountId, accountName, folderId, folderName, n)
 	try
 		tell application "Notes" to set attachmentCount to count of attachments of n
 	end try
-	return my note_record_json(noteId, titleText, accountId, accountName, folderId, folderName, createdEpoch, modifiedEpoch, sharedValue, attachmentCount, plainText)
+	return my note_record_json(accountId, accountName, folderId, folderName, noteId, titleText, plainText, createdEpoch, modifiedEpoch, sharedValue, attachmentCount)
 end note_json
 
--- Reads each property for every note of the folder in one Apple Event per
--- property instead of one per note and property. Errors (including a folder
--- that changed between reads) propagate so the caller can fall back.
--- The parallel lists are only paired by position, so the ids are read again
--- after the other properties: any add, delete or reorder in between (an edit
--- moves a note to the top) changes the id list and forces the per-note path,
--- so a body is never paired with another note's id.
--- ponytail: two id reads miss a reorder that is undone in between; read properties of every note.
-on folder_notes_json(accountId, accountName, folderId, folderName, fld)
-	tell application "Notes"
-		set noteIds to id of every note of fld
-		set noteNames to name of every note of fld
-		set notePlainTexts to plaintext of every note of fld
-		set createdDates to creation date of every note of fld
-		set modifiedDates to modification date of every note of fld
-		set sharedValues to shared of every note of fld
-		set noteIdsAfter to id of every note of fld
-	end tell
-	if noteIdsAfter is not noteIds then error "Notes changed while the folder was being listed."
-	set noteCount to count of noteIds
-	repeat with propertyValues in {noteNames, notePlainTexts, createdDates, modifiedDates, sharedValues}
-		if (count of propertyValues) is not noteCount then error "Notes changed while the folder was being listed."
-	end repeat
-	set folderItems to {}
-	repeat with i from 1 to noteCount
-		set noteId to my safe_text(item i of noteIds)
-		set createdEpoch to 0
-		set modifiedEpoch to 0
-		set attachmentCount to 0
-		try
-			set createdEpoch to my date_to_epoch(item i of createdDates)
-		end try
-		try
-			set modifiedEpoch to my date_to_epoch(item i of modifiedDates)
-		end try
-		set sharedValue to item i of sharedValues
-		if sharedValue is not true then set sharedValue to false
-		-- Notes has no reliable bulk form for a per-note element count.
-		-- ponytail: attachment count is one Apple Event per note; batch it if Notes ever offers a bulk count.
-		try
-			tell application "Notes" to set attachmentCount to count of attachments of note id noteId
-		end try
-		set end of folderItems to my note_record_json(noteId, my safe_text(item i of noteNames), accountId, accountName, folderId, folderName, createdEpoch, modifiedEpoch, sharedValue, attachmentCount, my safe_text(item i of notePlainTexts))
-	end repeat
-	return folderItems
-end folder_notes_json
-
-on note_record_json(noteId, titleText, accountId, accountName, folderId, folderName, createdEpoch, modifiedEpoch, sharedValue, attachmentCount, plainText)
-	set noteJson to "{" & ¬
+on note_record_json(accountId, accountName, folderId, folderName, noteId, titleText, plainText, createdEpoch, modifiedEpoch, sharedValue, attachmentCount)
+	return "{" & ¬
 		quote & "note_id" & quote & ":" & my json_string(noteId) & "," & ¬
 		quote & "title" & quote & ":" & my json_string(titleText) & "," & ¬
 		quote & "account_id" & quote & ":" & my json_string(accountId) & "," & ¬
@@ -134,24 +150,13 @@ on note_record_json(noteId, titleText, accountId, accountName, folderId, folderN
 			quote & "shared" & quote & ":" & my json_boolean(sharedValue) & "," & ¬
 		quote & "attachment_count" & quote & ":" & attachmentCount & "," & ¬
 		quote & "plaintext" & quote & ":" & my json_string(plainText) & "}"
-	return noteJson
 end note_record_json
 
 on date_to_epoch(dateValue)
-	set epochDate to current date
-	set year of epochDate to 1970
-	set month of epochDate to January
-	set day of epochDate to 1
-	set time of epochDate to 0
-	set elapsedSeconds to dateValue - epochDate
-	if elapsedSeconds < 0 then return "0"
-	-- Integers stop at 2^29, so any date after 1987 gives a real, and a real
-	-- becomes text with the locale's decimal separator ("1,79E+9" on ca_ES),
-	-- which is invalid JSON. Build the digits from two small integers.
-	set highPart to elapsedSeconds div 100000
-	set lowPart to (elapsedSeconds mod 100000) as integer
-	if highPart is 0 then return lowPart as text
-	return (highPart as text) & (text -5 thru -1 of ("0000" & lowPart))
+	-- NSDate's epoch is an absolute UTC instant, independent of local timezone.
+	set cocoaDate to current application's NSDate's dateWithTimeInterval:0 sinceDate:dateValue
+	-- AppleScript numeric text is locale-sensitive and its integer range is too small.
+	return ((current application's NSNumber's numberWithDouble:(cocoaDate's timeIntervalSince1970()))'s stringValue()) as text
 end date_to_epoch
 
 on safe_text(valueText)

@@ -79,8 +79,10 @@ Running from a clone instead? Use `/path/to/Apple-MCPs/AppleContacts-MCP/start.s
 <summary>Claude Code example</summary>
 
 ```bash
-claude mcp add --transport stdio --scope project apple-contacts -- uvx apple-contacts-mcp
+claude mcp add --transport stdio --scope user apple-contacts -- uvx apple-contacts-mcp
 ```
+
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
 
 </details>
 
@@ -104,9 +106,8 @@ Literal control characters and complex emoji returned by Contacts are decoded on
 
 Contacts are read and written through a small Swift helper built on the Contacts framework
 (`contacts_bridge.swift`), not AppleScript, so the server never launches or waits on Contacts.app.
-The helper is compiled with `swiftc` on first use into `~/.apple-mcps/build/apple-contacts-bridge`
-(override with `APPLE_CONTACTS_MCP_HELPER_BUILD_DIR`) and rebuilt when the source changes. The
-Xcode command line tools must be installed.
+There is no AppleScript backend. See [Native Contacts access](#native-contacts-access) for how
+the helper is built and which permission macOS asks for.
 
 - Notes: macOS reserves the contact note field for apps with the
   `com.apple.developer.contacts.notes` entitlement, which the locally compiled helper does not have.
@@ -119,9 +120,9 @@ Xcode command line tools must be installed.
 
 ## macOS Permissions
 
-- Contacts access is required (Privacy & Security > Contacts for the app that launches the server)
+- Contacts access is required (Privacy & Security > Contacts)
 - No Automation permission for Contacts.app is needed
-- `contacts_health` reports whether Contacts access is currently available
+- `contacts_health` reads native authorization status without requesting access or reading contacts. `permission_status` distinguishes authorized, unknown, denied, and failed checks. Explicit Contacts operations retain their permission checks.
 
 ## Launch Checklist
 
@@ -142,4 +143,16 @@ Xcode command line tools must be installed.
 
 ## Related
 
-- [Apple-Tools-MCP](../Apple-Tools-MCP/README.md)
+- [Apple-Tools-MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Tools-MCP/README.md)
+
+### Native Contacts access
+
+Contacts uses `CNContactStore` by default, so reads and writes do not wait for Contacts.app. First use compiles the packaged Swift helper with Xcode Command Line Tools and caches a signed application bundle, **Apple Contacts MCP Helper**, under `~/.apple-mcps/build`. Set `APPLE_CONTACTS_MCP_HELPER_BUILD_DIR` to choose another build directory. If the app running the MCP server already has Contacts access, it is used. Otherwise macOS asks whether Apple Contacts MCP Helper may access Contacts. See [Calendar, Reminders and Contacts: who macOS asks about](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/troubleshooting.md#calendar-reminders-and-contacts-who-macos-asks-about).
+
+The helper returns first and last names directly. On update, omit a phone or email collection, or pass `[]`, to keep it. Contact notes require a separate macOS entitlement; a nonempty `note` is rejected before any write.
+
+The helper also answers `lookup_handles` (a JSON array of phone numbers or email addresses) with the contacts that could own them, in one pass over the directory. Unlike the other commands it never asks for access: without a grant it returns `PERMISSION_DENIED` or `AUTHORIZATION_UNKNOWN`. `AppleContactsBridge.lookup_handles` applies the `phone_matching` exact-owner rules to that set, and Apple-Tools-MCP uses it to name Messages handles, only when the helper is already built. It is not exposed as an MCP tool.
+
+The native helper compiles an immutable source snapshot into a bundle named by its full SHA-256 hash. A source change during compilation is rejected, and a concurrent build cannot replace an installed bundle. Different source versions keep separate executables with the same bundle identifier. The helper is ad-hoc signed, so macOS may ask once more after an update that changes its source.
+
+The native helper is adapted from Jaume Puig's work in [JaumeAP/Apple-MCPs](https://github.com/JaumeAP/Apple-MCPs).

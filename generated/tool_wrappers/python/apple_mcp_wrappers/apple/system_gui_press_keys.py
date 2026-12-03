@@ -12,9 +12,9 @@ async def system_gui_press_keys(
     application: str | None = None,
     bundle_id: str | None = None
 ) -> Any:
-    """System Gui Press Keys
+    """Press Keys
 
-    Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.
+    Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.
 
     Example:
         await system_gui_press_keys(client, key='example_key', modifiers=[])

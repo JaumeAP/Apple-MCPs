@@ -81,10 +81,13 @@ def _roots_mtime() -> int | None:
 
 @lru_cache(maxsize=1)
 def _load_settings(roots_mtime: int | None) -> Settings:  # roots_mtime only keys the cache
+    safety_mode = os.environ.get("APPLE_FILES_MCP_SAFETY_MODE", "safe_manage").strip().lower()
+    if safety_mode not in {"safe_readonly", "safe_manage", "full_access"}:
+        safety_mode = "safe_readonly"
     return Settings(
         server_name="Apple Files MCP",
-        version="1.0.5",
-        safety_mode=os.environ.get("APPLE_FILES_MCP_SAFETY_MODE", "safe_manage").strip().lower() or "safe_manage",
+        version="1.1.9",
+        safety_mode=safety_mode,
         allowed_roots=_parse_roots(_roots_value(os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS"))),
         transport=os.environ.get("APPLE_FILES_MCP_TRANSPORT", "stdio").strip().lower() or "stdio",
         host=os.environ.get("APPLE_FILES_MCP_HOST", "127.0.0.1"),
@@ -98,4 +101,4 @@ def load_settings() -> Settings:
     return _load_settings(_roots_mtime())
 
 
-load_settings.cache_clear = _load_settings.cache_clear  # pyright: ignore[reportFunctionMemberAccess]
+load_settings.cache_clear = _load_settings.cache_clear  # pyright: ignore[reportFunctionMemberAccess]  # ty: ignore[missing-attribute]

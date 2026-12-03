@@ -28,7 +28,9 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check vendored bridge copies match
         run: bash scripts/check_bridge_sync.sh
@@ -42,16 +44,22 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Typecheck vendored Swift sources
-        # -parse-as-library matches how the bridges compile these helpers at
-        # runtime (they use @main, which single-file script mode rejects).
+        # The flags match how the bridges compile these helpers at runtime:
+        # -parse-as-library for the @main ones, script mode for the rest.
         run: |
           set -euo pipefail
           find . -name '*.swift' -not -path './.venv/*' -print0 | while IFS= read -r -d '' src; do
             echo "::group::${src}"
-            swiftc -parse-as-library -typecheck "$src"
+            if grep -q '@main' "$src"; then
+              swiftc -parse-as-library -typecheck "$src"
+            else
+              swiftc -typecheck "$src"
+            fi
             echo "::endgroup::"
           done
 
@@ -62,10 +70,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -74,6 +84,34 @@ jobs:
 
       - name: Run ruff
         run: uv run --no-sync ruff check .
+
+      # Keeps the workflows that build and publish releases hardened: actions
+      # pinned to commits, no stored checkout token, no cache in the release.
+      - name: Audit GitHub workflows
+        run: uvx zizmor==1.32.0 --no-progress --min-severity low .github/workflows
+
+  typecheck:
+    # Config, version pin and test/bridge overrides live in the root pyproject.toml.
+    name: ty
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Sync workspace (with dev extras)
+        run: uv sync --all-packages --all-extras
+
+      - name: Run ty
+        run: uv run --no-sync ty check
 
   test:
     name: Pytest (${{ matrix.os }})
@@ -88,10 +126,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -140,10 +180,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -171,10 +213,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -209,7 +253,7 @@ jobs:
 
       - name: Run official MCP conformance suite
         run: |
-          npx -y @modelcontextprotocol/conformance@0.2.0-alpha.11 server \
+          npx -y @modelcontextprotocol/conformance@0.2.0-alpha.12 server \
             --url http://127.0.0.1:8765/mcp \
             --requirements 2026-07-28
 
@@ -231,10 +275,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -292,10 +338,12 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
@@ -315,17 +363,19 @@ jobs:
 
     steps:
       - name: Check out repo
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@v7
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           enable-cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "24"
 
       - name: Sync workspace
         run: uv sync --all-packages

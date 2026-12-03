@@ -9,7 +9,7 @@ async def files_list_directory(
     client: MCPToolCaller,
     path: str
 ) -> Any:
-    """Files List Directory
+    """List Directory
 
     List files and folders inside an allowed directory path.
 

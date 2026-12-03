@@ -11,7 +11,7 @@ async def system_show_notification(
     body: str,
     subtitle: str | None = None
 ) -> Any:
-    """System Show Notification
+    """Show Notification
 
     Display a local macOS notification.
 

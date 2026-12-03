@@ -14,7 +14,7 @@ async def reminders_list_reminders(
     due_after: str | None = None,
     due_before: str | None = None
 ) -> Any:
-    """Reminders List Reminders
+    """List Reminders
 
     List reminders with optional list and due-date filters.
 

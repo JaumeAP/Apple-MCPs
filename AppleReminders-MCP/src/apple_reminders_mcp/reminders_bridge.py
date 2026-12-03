@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import json
-import os
 import subprocess
-import uuid
 from pathlib import Path
+from typing import Any
 
+from apple_mcp_common.native import HelperBundle, NativeHelperError, ensure_helper_bundle, helper_bundle_executable
 from apple_mcp_common.runtime import clear_if_blank
 from apple_reminders_mcp.config import load_settings
 from apple_reminders_mcp.models import (
@@ -28,17 +28,36 @@ class RemindersBridgeError(Exception):
         self.suggestion = suggestion
 
 
+# macOS only shows a Reminders prompt for an app whose Info.plist explains the access,
+# and remembers the answer by bundle identifier and signature. A bare command-line
+# helper has neither, so it could never be granted access in its own right.
+REMINDERS_HELPER_BUNDLE = HelperBundle(
+    executable="apple-reminders-pim-bridge",
+    display_name="Apple Reminders MCP Helper",
+    bundle_identifier="io.github.jonathanrreed.apple-mcps.reminders-pim-bridge",
+    usage_descriptions={
+        "NSRemindersUsageDescription": "Apple Reminders MCP reads and changes reminders when your AI assistant asks it to.",
+        "NSRemindersFullAccessUsageDescription": "Apple Reminders MCP reads and changes reminders when your AI assistant asks it to.",
+    },
+)
+
+
 class RemindersBridge:
     # A stalled EventKit or iCloud sync must not hang the stdio server forever.
     _HELPER_TIMEOUT_SECONDS = 60
-    _COMPILE_TIMEOUT_SECONDS = 300
 
-    def __init__(self, helper_source: Path, helper_binary: Path) -> None:
+    def __init__(self, helper_source: Path, helper_build_dir: Path) -> None:
         self.helper_source = helper_source
-        self.helper_binary = helper_binary
+        self.helper_build_dir = helper_build_dir
+        self.helper_binary: Path | None = None
 
     def helper_available(self) -> tuple[bool, bool]:
-        return self.helper_source.exists(), self.helper_binary.exists()
+        source_available = self.helper_source.exists()
+        return source_available, source_available and helper_bundle_executable(self.helper_source, self.helper_build_dir, REMINDERS_HELPER_BUNDLE).is_file()
+
+    def access_status(self) -> dict[str, Any]:
+        """Read Reminders authorization without requesting it."""
+        return self._run_helper("reminders-access-status")
 
     def list_lists(self) -> list[ReminderListInfo]:
         payload = self._run_helper("list-reminder-lists")
@@ -168,11 +187,11 @@ class RemindersBridge:
         payload = self._run_helper("delete-reminder-list", list_id)
         return DeleteReminderListResponse.model_validate({**payload, "list_id": payload["object_id"]})
 
-    def _run_helper(self, command: str, *args: str) -> dict[str, object]:
-        self._ensure_helper()
+    def _run_helper(self, command: str, *args: str) -> dict[str, Any]:
+        helper_binary = self._ensure_helper()
         try:
             completed = subprocess.run(
-                [str(self.helper_binary), command, *args],
+                [str(helper_binary), command, *args],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -194,7 +213,7 @@ class RemindersBridge:
         except OSError as exc:
             raise RemindersBridgeError(
                 "HELPER_UNAVAILABLE",
-                f"Could not run the native helper '{self.helper_binary}': {exc}.",
+                f"Could not run the native helper '{helper_binary}': {exc}.",
                 "This server requires macOS with the compiled Reminders helper available.",
             ) from exc
         output = completed.stdout.strip()
@@ -221,60 +240,19 @@ class RemindersBridge:
             )
         return payload
 
-    def _ensure_helper(self) -> None:
+    def _ensure_helper(self) -> Path:
         if not self.helper_source.exists():
             raise RemindersBridgeError(
                 "HELPER_SOURCE_MISSING",
                 f"Missing native helper source at '{self.helper_source}'.",
                 "Restore the shared Swift helper and retry.",
             )
-        if self.helper_binary.exists() and self.helper_binary.stat().st_mtime >= self.helper_source.stat().st_mtime:
-            return
-
-        self.helper_binary.parent.mkdir(parents=True, exist_ok=True)
-        # Compile next to the target and swap it in atomically, so a concurrent
-        # caller never runs a half-written binary.
-        # A per-call name: the pid is shared by every thread of this server.
-        temporary_binary = self.helper_binary.with_name(f"{self.helper_binary.name}.{uuid.uuid4().hex}.tmp")
         try:
-            completed = subprocess.run(
-                ["swiftc", "-parse-as-library", "-O", str(self.helper_source), "-o", str(temporary_binary)],
-                capture_output=True,
-                text=True,
-                check=False,
-                timeout=self._COMPILE_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired as exc:
-            temporary_binary.unlink(missing_ok=True)
-            raise RemindersBridgeError(
-                "HELPER_COMPILE_TIMEOUT",
-                f"Compiling the native helper did not finish within {self._COMPILE_TIMEOUT_SECONDS} seconds.",
-                "Confirm Xcode command line tools and Swift are available, then retry.",
-            ) from exc
-        except OSError as exc:
-            temporary_binary.unlink(missing_ok=True)
-            raise RemindersBridgeError(
-                "SWIFTC_UNAVAILABLE",
-                f"Could not run 'swiftc': {exc}.",
-                "This server requires macOS with the Swift toolchain (swiftc) available.",
-            ) from exc
-        if completed.returncode == 0:
-            try:
-                os.replace(temporary_binary, self.helper_binary)
-            except OSError as exc:
-                temporary_binary.unlink(missing_ok=True)
-                raise RemindersBridgeError(
-                    "HELPER_COMPILE_FAILED",
-                    f"Could not install the compiled native helper: {exc}.",
-                    "Retry the request.",
-                ) from exc
-        else:
-            temporary_binary.unlink(missing_ok=True)
-            raise RemindersBridgeError(
-                "HELPER_COMPILE_FAILED",
-                completed.stderr.strip() or completed.stdout.strip() or "Failed to compile the native helper.",
-                "Confirm Xcode command line tools and Swift are available, then retry.",
-            )
+            helper_binary = ensure_helper_bundle(self.helper_source, self.helper_build_dir, REMINDERS_HELPER_BUNDLE)
+            self.helper_binary = helper_binary
+            return helper_binary
+        except NativeHelperError as exc:
+            raise RemindersBridgeError(exc.error_code, str(exc), exc.suggestion or "Confirm Xcode command line tools and Swift are available, then retry.") from exc
 
     def _raise_helper_error(self, stdout_text: str, stderr_text: str) -> None:
         if stdout_text:
@@ -307,4 +285,4 @@ class RemindersBridge:
 
 def build_bridge() -> RemindersBridge:
     settings = load_settings()
-    return RemindersBridge(settings.helper_source, settings.helper_binary)
+    return RemindersBridge(settings.helper_source, settings.helper_build_dir)

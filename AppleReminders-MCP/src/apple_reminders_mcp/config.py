@@ -16,7 +16,7 @@ class Settings:
     allowed_lists: tuple[str, ...]
     log_level: str
     helper_source: Path
-    helper_binary: Path
+    helper_build_dir: Path
 
 
 def _parse_allowed_lists(value: str | None) -> tuple[str, ...]:
@@ -34,17 +34,19 @@ def load_settings() -> Settings:
             str(Path.home() / ".apple-mcps" / "build"),
         )
     ).expanduser()
-    raw_safety_mode = os.environ.get("APPLE_REMINDERS_MCP_SAFETY_MODE", "safe_manage").strip().lower() or "safe_manage"
+    raw_safety_mode = os.environ.get("APPLE_REMINDERS_MCP_SAFETY_MODE", "safe_manage").strip().lower()
     if raw_safety_mode not in VALID_SAFETY_MODES:
-        # Fail closed: a mistyped mode must never grant write access.
+        # Fail closed: a mistyped or empty mode must never grant write access.
         raw_safety_mode = "safe_readonly"
 
     return Settings(
         server_name="Apple Reminders MCP",
-        version="1.0.5",
+        version="1.1.9",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         allowed_lists=_parse_allowed_lists(os.environ.get("APPLE_REMINDERS_MCP_ALLOWED_LISTS")),
         log_level=os.environ.get("APPLE_REMINDERS_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         helper_source=package_dir / "apple_pim_bridge.swift",
-        helper_binary=helper_build_dir / "apple-reminders-pim-bridge",
+        # The helper is compiled into a signed app bundle under this directory.
+        # See reminders_bridge.REMINDERS_HELPER_BUNDLE for why it needs bundle identity.
+        helper_build_dir=helper_build_dir,
     )

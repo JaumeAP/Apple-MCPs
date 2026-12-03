@@ -1,12 +1,20 @@
 import asyncio
 import json
+import os
+import subprocess
+import sys
+import sysconfig
+from pathlib import Path
+from types import SimpleNamespace
 
-from mcp import types
+import pytest
+from mcp import Client, types
 from mcp.server.mcpserver import MCPServer
 
-from apple_agent_mcp import tools
+from apple_agent_mcp import state, tools
 from apple_agent_mcp.config import load_settings
 from apple_agent_mcp.conformance import enable_conformance_mode
+from apple_agent_mcp.state import StateStoreError, save_action_history
 from apple_contacts_mcp.models import (
     ContactDetail,
     ContactMethod,
@@ -15,6 +23,11 @@ from apple_contacts_mcp.models import (
     DuplicateEvidence,
     ResolvedRecipientResponse,
 )
+from apple_mail_mcp.models import MoveRecord, SendRecord
+from apple_messages_mcp.config import load_settings as messages_load_settings
+from apple_messages_mcp.models import SendResponse
+from apple_notes_mcp.models import NoteDetail, NoteResponse
+from apple_reminders_mcp.models import ReminderDetail, ReminderResponse
 
 
 def test_registered_tool_names_cover_core_domains() -> None:
@@ -285,7 +298,6 @@ def test_apple_overview_resource_includes_files_system_and_maps(monkeypatch) -> 
     )
     monkeypatch.setattr(tools, "files_recent_resource", lambda: json.dumps({"files": []}))
     monkeypatch.setattr(tools, "files_recent_locations_resource", lambda: json.dumps({"locations": []}))
-    monkeypatch.setattr(tools, "files_icloud_status_resource", lambda: json.dumps({"available": True}))
     monkeypatch.setattr(tools, "system_status_resource", lambda: json.dumps({"frontmost_app": "Mail"}))
     monkeypatch.setattr(tools, "system_context_resource", lambda: json.dumps({"focus": {"focus_supported": False}}))
     monkeypatch.setattr(tools, "system_settings_resource", lambda: json.dumps({"appearance": {"mode": "dark"}}))
@@ -303,11 +315,11 @@ def test_apple_overview_resource_includes_files_system_and_maps(monkeypatch) -> 
     assert payload["health"]["files"]["ok"] is True
     assert payload["health"]["system"]["ok"] is True
     assert payload["health"]["maps"]["ok"] is True
-    assert payload["resources"]["files"]["files"] == []
-    assert payload["resources"]["files_recent_locations"]["locations"] == []
-    assert payload["resources"]["files_icloud_status"]["available"] is True
-    assert payload["resources"]["system"]["frontmost_app"] == "Mail"
-    assert payload["resources"]["system_context"]["focus"]["focus_supported"] is False
+    assert payload["resources"]["files"]["status"] == "not_probed"
+    assert payload["resources"]["files_recent_locations"]["status"] == "not_probed"
+    assert payload["resources"]["files_icloud_status"]["status"] == "not_probed"
+    assert payload["resources"]["system"]["status"] == "not_probed"
+    assert payload["resources"]["system_context"]["status"] == "not_probed"
     assert "system_settings" in payload["resources"]
     assert payload["resources"]["maps"]["helper_available"] is True
 
@@ -577,7 +589,7 @@ def test_gui_input_tools_keep_destructive_annotations_and_source_descriptions() 
         assert tool.annotations.destructive_hint is True
         assert "full_access" in tool.description
         assert "APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS" in tool.description
-        assert "terminals" in tool.description
+        assert "terminals" in tool.description.lower()
 
 
 def test_reexported_tools_keep_every_source_annotation() -> None:
@@ -760,6 +772,222 @@ def test_apple_ensure_digest_folder_creates_and_persists(monkeypatch, tmp_path) 
     assert result.preferences.default_digest_folder_id == "digest-1"
 
 
+def _stub_notes_folders(monkeypatch, tmp_path) -> list[str]:
+    """Notes with one account and no folders; returns the names of folders created through the tool."""
+    monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(tmp_path / "prefs.json"))
+    load_settings.cache_clear()
+    created: list[str] = []
+
+    def list_folders(limit=100, offset=0):
+        folders = [SimpleNamespace(folder_id=f"folder-{index}", name=name, account_name="iCloud") for index, name in enumerate(created)]
+        return SimpleNamespace(ok=True, folders=folders)
+
+    def create_folder(folder_name, account_name, parent_folder_id=None):
+        created.append(folder_name)
+        folder = SimpleNamespace(folder_id=f"folder-{len(created) - 1}", name=folder_name, account_name=account_name)
+        return SimpleNamespace(ok=True, folder=folder)
+
+    monkeypatch.setattr(tools, "notes_list_folders", list_folders)
+    monkeypatch.setattr(tools, "notes_list_accounts", lambda: SimpleNamespace(ok=True, accounts=[SimpleNamespace(name="iCloud", upgraded=True)]))
+    monkeypatch.setattr(tools, "notes_create_folder", create_folder)
+    return created
+
+
+def test_ensure_digest_folder_finds_the_custom_folder_it_created(monkeypatch, tmp_path) -> None:
+    # "Ensure" has to be safe to call twice. It used to look only for folders
+    # named Digests or Digest, so a second call with a custom name made a second folder.
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+
+    first = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+    second = tools.apple_ensure_digest_folder(folder_name="weekly briefs ")
+
+    assert created == ["Weekly Briefs"]
+    assert (first.created, second.created) == (True, False)
+    assert second.folder_id == first.folder_id
+    assert second.warnings == []
+
+
+def test_ensure_digest_folder_does_not_adopt_a_same_named_folder_in_another_account(monkeypatch, tmp_path) -> None:
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "notes_list_folders", lambda limit=100, offset=0: SimpleNamespace(
+        ok=True, folders=[SimpleNamespace(folder_id="icloud-work", name="Work", account_name="iCloud")]))
+
+    result = tools.apple_ensure_digest_folder(folder_name="Work", account_name="On My Mac")
+
+    assert created == ["Work"]
+    assert (result.created, result.account_name) == (True, "On My Mac")
+    assert result.preferences.default_digest_account_name == "On My Mac"
+
+
+@pytest.mark.parametrize("folder_name", ["Digests", "Reports"])
+def test_ensure_digest_folder_does_not_fall_back_to_a_digests_folder_in_another_account(monkeypatch, tmp_path, folder_name) -> None:
+    # Notes meant for one account must not be routed into another account's folder.
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "notes_list_folders", lambda limit=100, offset=0: SimpleNamespace(
+        ok=True, folders=[SimpleNamespace(folder_id="icloud-digests", name="Digests", account_name="iCloud")]))
+
+    result = tools.apple_ensure_digest_folder(folder_name=folder_name, account_name="On My Mac")
+
+    assert created == [folder_name]
+    assert (result.created, result.account_name) == (True, "On My Mac")
+
+
+def test_ensure_digest_folder_still_adopts_an_existing_digests_folder_when_no_account_is_named(monkeypatch, tmp_path) -> None:
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "notes_list_folders", lambda limit=100, offset=0: SimpleNamespace(
+        ok=True, folders=[SimpleNamespace(folder_id="icloud-digests", name="Digests", account_name="iCloud")]))
+
+    result = tools.apple_ensure_digest_folder(folder_name="Reports")
+
+    assert created == []
+    assert (result.created, result.folder_id) == (False, "icloud-digests")
+
+
+def test_ensure_digest_folder_matches_the_account_without_regard_to_case(monkeypatch, tmp_path) -> None:
+    # Notes treats "icloud" and "iCloud" as the same account, so a different
+    # spelling must find the existing folder and not create a second one.
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    monkeypatch.setattr(tools, "notes_list_folders", lambda limit=100, offset=0: SimpleNamespace(
+        ok=True, folders=[SimpleNamespace(folder_id="icloud-digests", name="Digests", account_name="iCloud")]))
+
+    result = tools.apple_ensure_digest_folder(account_name=" icloud ")
+
+    assert created == []
+    assert (result.created, result.folder_id, result.account_name) == (False, "icloud-digests", "iCloud")
+
+
+@pytest.mark.parametrize("failing_page", [0, 1])
+def test_ensure_digest_folder_creates_nothing_when_notes_cannot_list_every_folder(monkeypatch, tmp_path, failing_page) -> None:
+    # The folder may be among the ones Notes failed to list. Creating it anyway made a duplicate.
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    library = [SimpleNamespace(folder_id=f"f-{index}", name=f"Folder {index}", account_name="iCloud") for index in range(100)]
+
+    def list_folders(limit=100, offset=0):
+        if offset // limit == failing_page:
+            return tools.NotesErrorResponse(error={"error_code": "APPLESCRIPT_TIMEOUT", "message": "Notes did not answer in time.", "suggestion": "Retry once Notes has finished syncing."})
+        return SimpleNamespace(ok=True, folders=library[offset:offset + limit])
+
+    monkeypatch.setattr(tools, "notes_list_folders", list_folders)
+
+    result = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+
+    assert created == []
+    assert result.ok is False
+    assert result.error.error_code == "APPLESCRIPT_TIMEOUT"
+
+
+def test_ensure_digest_folder_uses_a_folder_it_found_even_if_a_later_page_failed(monkeypatch, tmp_path) -> None:
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    library = [SimpleNamespace(folder_id="briefs", name="Weekly Briefs", account_name="iCloud")]
+    library += [SimpleNamespace(folder_id=f"f-{index}", name=f"Folder {index}", account_name="iCloud") for index in range(99)]
+
+    def list_folders(limit=100, offset=0):
+        if offset:
+            return tools.NotesErrorResponse(error={"error_code": "APPLESCRIPT_TIMEOUT", "message": "Notes did not answer in time.", "suggestion": None})
+        return SimpleNamespace(ok=True, folders=library)
+
+    monkeypatch.setattr(tools, "notes_list_folders", list_folders)
+
+    result = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+
+    assert created == []
+    assert (result.created, result.folder_id) == (False, "briefs")
+
+
+def test_ensure_digest_folder_finds_a_folder_past_the_first_page(monkeypatch, tmp_path) -> None:
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+    library = [SimpleNamespace(folder_id=f"f-{index}", name=f"Folder {index}", account_name="iCloud") for index in range(150)]
+    library.append(SimpleNamespace(folder_id="briefs", name="Weekly Briefs", account_name="iCloud"))
+    monkeypatch.setattr(tools, "notes_list_folders", lambda limit=100, offset=0: SimpleNamespace(ok=True, folders=library[offset:offset + limit]))
+
+    result = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+
+    assert created == []
+    assert (result.created, result.folder_id) == (False, "briefs")
+
+
+def test_state_files_are_readable_only_by_their_owner(monkeypatch, tmp_path) -> None:
+    # Preferences and action history can hold recipients, titles and message text.
+    prefs = tmp_path / "prefs.json"
+    history = tmp_path / "actions.json"
+    history.write_text("[]", encoding="utf-8")
+    history.chmod(0o644)  # a file left by an earlier version
+    monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(prefs))
+    load_settings.cache_clear()
+
+    with history.open(encoding="utf-8") as already_open:
+        tools.apple_update_preferences(default_archive_mailbox="Archive")
+        tools._record_action("create_reminder", "Created reminder 'Call Sam'.", undo_supported=False)
+        # Whoever had the old readable file open does not get the new content.
+        assert already_open.read() == "[]"
+
+    assert prefs.stat().st_mode & 0o777 == 0o600
+    assert history.stat().st_mode & 0o777 == 0o600
+    assert tools.apple_list_recent_actions().count == 1
+    assert sorted(item.name for item in tmp_path.iterdir()) == ["actions.json", "prefs.json"]
+
+
+def test_a_failed_state_write_leaves_the_old_file_and_no_temporary_file(monkeypatch, tmp_path) -> None:
+    history = tmp_path / "actions.json"
+    history.write_text("[]", encoding="utf-8")
+
+    def cannot_replace(source, destination):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", cannot_replace)
+
+    with pytest.raises(StateStoreError) as error:
+        save_action_history(history, [])
+
+    assert error.value.error_code == "STATE_WRITE_FAILED"
+    assert history.read_text(encoding="utf-8") == "[]"
+    assert [item.name for item in tmp_path.iterdir()] == ["actions.json"]
+
+
+def test_a_linked_state_file_keeps_its_link(tmp_path) -> None:
+    real = tmp_path / "elsewhere" / "actions.json"
+    real.parent.mkdir()
+    real.write_text("[]", encoding="utf-8")
+    link = tmp_path / "actions.json"
+    link.symlink_to(real)
+
+    save_action_history(link, [])
+
+    assert link.is_symlink()
+    assert real.read_text(encoding="utf-8") == "[]\n"
+    assert real.stat().st_mode & 0o777 == 0o600
+
+
+def test_ensure_digest_folder_reports_the_folder_when_preferences_cannot_be_saved(monkeypatch, tmp_path) -> None:
+    # The folder is made before the preference is saved. A failed save used to
+    # come back as an error, which an agent answers by creating the folder again.
+    created = _stub_notes_folders(monkeypatch, tmp_path)
+
+    save_preferences = tools._save_preferences
+
+    def cannot_save(preferences):
+        raise StateStoreError("STATE_WRITE_FAILED", "Could not write preferences.json.", "Check the file's permissions.")
+
+    monkeypatch.setattr(tools, "_save_preferences", cannot_save)
+
+    result = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+
+    assert result.ok is True
+    assert result.created is True
+    assert result.folder_id == "folder-0"
+    assert result.preferences.default_digest_folder_id is None
+    assert len(result.warnings) == 1
+    assert "do not create it again" in result.warnings[0]
+    assert "STATE_WRITE_FAILED" in result.warnings[0]
+
+    # The retry the warning asks for, once the file is fixed, creates nothing new.
+    monkeypatch.setattr(tools, "_save_preferences", save_preferences)
+    retry = tools.apple_ensure_digest_folder(folder_name="Weekly Briefs")
+    assert (retry.created, retry.folder_id, retry.warnings) == (False, "folder-0", [])
+    assert retry.preferences.default_digest_folder_id == "folder-0"
+    assert created == ["Weekly Briefs"]
+
+
 def test_apple_route_or_run_shortcut_runs_single_match(monkeypatch) -> None:
     monkeypatch.setattr(
         tools,
@@ -838,9 +1066,11 @@ def test_apple_detect_defaults_persists_preferences(monkeypatch, tmp_path) -> No
         )(),
     )
 
-    result = tools.apple_detect_defaults()
+    result = tools.apple_detect_defaults(probe_apps=True)
 
     assert result.ok is True
+    assert result.probe_status == "probed"
+    assert result.count == len(result.detected)
     assert result.preferences.default_archive_mailbox == "Archive"
     assert result.preferences.default_calendar_id == "cal-1"
     assert result.preferences.default_reminder_list_id == "list-1"
@@ -971,6 +1201,26 @@ def test_apple_prepare_communication_uses_contact_specific_preferences(monkeypat
     assert result.recommended_target == "alice+vip@example.com"
 
 
+def test_apple_send_communication_refuses_an_attachment_outside_the_allowed_folders(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(tmp_path / "prefs.json"))
+    monkeypatch.setenv("APPLE_MESSAGES_MCP_SAFETY_MODE", "full_access")
+    monkeypatch.setenv("APPLE_MESSAGES_MCP_ALLOWED_ROOTS", str(tmp_path))
+    load_settings.cache_clear()
+    messages_load_settings.cache_clear()
+    monkeypatch.setattr(
+        tools,
+        "_communication_plan_for",
+        lambda recipient, preferred_channel=None: SimpleNamespace(recommended_channel="messages", recommended_target="+15551234567"),
+    )
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("Messages must not be reached"))
+
+    result = tools.apple_send_communication("+15551234567", "hello", attachments=["/etc/hosts"])
+
+    messages_load_settings.cache_clear()
+    assert result.ok is False
+    assert result.error.error_code == "PATH_NOT_ALLOWED"
+
+
 def test_apple_send_communication_routes_to_mail_with_default_account(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(tmp_path / "prefs.json"))
     load_settings.cache_clear()
@@ -1073,6 +1323,247 @@ def test_apple_preview_follow_up_from_mail_reports_destinations(monkeypatch, tmp
     assert "Notes" in result.summary
 
 
+@pytest.fixture
+def workflow_services(monkeypatch, tmp_path):
+    """Keep workflow tests at mocked Apple boundaries with real temporary state."""
+    state_file = tmp_path / "state" / "prefs.json"
+    monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(state_file))
+    load_settings.cache_clear()
+    responses = {
+        "mail_list_mailboxes": SimpleNamespace(mailboxes=[
+            SimpleNamespace(account="A", name="Archive"),
+            SimpleNamespace(account="B", name="Archived Mail"),
+        ]),
+        "calendar_list_calendars": SimpleNamespace(ok=True, calendars=[
+            SimpleNamespace(calendar_id="cal-1", name="Home", writable=True),
+        ]),
+        "reminders_list_lists": SimpleNamespace(ok=True, lists=[
+            SimpleNamespace(list_id="list-default", title="Reminders"),
+            SimpleNamespace(list_id="list-work", title="Work"),
+        ]),
+        "notes_list_folders": SimpleNamespace(ok=True, folders=[
+            SimpleNamespace(folder_id="folder-default", name="Notes", account_name="iCloud"),
+            SimpleNamespace(folder_id="folder-work", name="Projects", account_name="Work"),
+        ]),
+        "notes_list_accounts": SimpleNamespace(ok=True, accounts=[SimpleNamespace(name="iCloud", upgraded=True)]),
+    }
+    for name in responses:
+        monkeypatch.setattr(tools, name, lambda *args, _name=name, **kwargs: responses[_name])
+    monkeypatch.setattr(tools, "mail_get_message", lambda message_id: SimpleNamespace(
+        message_id=message_id, subject="Project update", sender="alice@example.com", mailbox="Inbox", account="B",
+    ))
+
+    def unexpected_write(*args, **kwargs):
+        raise AssertionError("preview must not write to Apple apps")
+
+    for name in ("mail_move_message", "reminders_create_reminder", "notes_create_note"):
+        monkeypatch.setattr(tools, name, unexpected_write)
+    return state_file, responses
+
+
+def _workflow_state_snapshot(root):
+    return {str(path.relative_to(root)): path.read_bytes() if path.is_file() else None for path in root.rglob("*")}
+
+
+_READ_ONLY_PREVIEWS = [
+    ("apple_preview_archive_message", {"message_id": "msg-1"}, "mail_list_mailboxes", "mailboxes", "ARCHIVE_MAILBOX_NOT_FOUND"),
+    ("apple_preview_create_reminder_with_defaults", {"title": "Follow up"}, "reminders_list_lists", "lists", "DEFAULT_REMINDER_LIST_MISSING"),
+    ("apple_preview_create_note_with_defaults", {"title": "Reference"}, "notes_list_folders", "folders", "DEFAULT_NOTES_FOLDER_MISSING"),
+    ("apple_preview_follow_up_from_mail", {"message_id": "msg-1"}, "reminders_list_lists", "lists", "DEFAULT_REMINDER_LIST_MISSING"),
+    ("apple_preview_follow_up_from_mail", {"message_id": "msg-1"}, "notes_list_folders", "folders", "DEFAULT_NOTES_FOLDER_MISSING"),
+]
+
+
+@pytest.mark.parametrize("existing_state", [False, True])
+@pytest.mark.parametrize("missing_target", [False, True])
+@pytest.mark.parametrize("tool_name,arguments,service,collection,error_code", _READ_ONLY_PREVIEWS)
+def test_workflow_previews_leave_saved_state_unchanged(
+    workflow_services, tmp_path, existing_state, missing_target, tool_name, arguments, service, collection, error_code,
+) -> None:
+    state_file, responses = workflow_services
+    if existing_state:
+        tools.apple_update_preferences(preferred_communication_channel="mail")
+        state_file.with_name("actions.json").write_text("[]\n", encoding="utf-8")
+    if missing_target:
+        setattr(responses[service], collection, [])
+    before = _workflow_state_snapshot(tmp_path)
+
+    result = getattr(tools, tool_name)(**arguments)
+
+    assert result.ok is not missing_target
+    if missing_target:
+        assert result.error.error_code == error_code
+    assert _workflow_state_snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("existing_default", [False, True])
+@pytest.mark.parametrize("preview", [False, True])
+def test_archive_account_override_uses_its_own_mailbox(monkeypatch, workflow_services, existing_default, preview) -> None:
+    state_file, _ = workflow_services
+    if existing_default:
+        tools.apple_update_preferences(default_archive_mailbox="Archive", default_archive_account="A")
+    before = state_file.read_bytes() if state_file.exists() else None
+    monkeypatch.setattr(tools, "mail_move_message", lambda message_id, target_mailbox, target_account=None: SimpleNamespace(
+        message_id=message_id, moved=True, target_mailbox=target_mailbox, target_account=target_account,
+    ))
+
+    if preview:
+        result = tools.apple_preview_archive_message("msg-1", archive_account="B")
+        assert result.ok is True
+        assert result.summary == "Move 'Project update' from Inbox to B / Archived Mail."
+        assert result.execution_arguments == {"message_id": "msg-1", "archive_mailbox": None, "archive_account": "B"}
+    else:
+        result = tools.apple_archive_message("msg-1", archive_account="B")
+        assert (result.target_mailbox, result.target_account) == ("Archived Mail", "B")
+        assert tools.apple_list_recent_actions().count == 1
+    assert (state_file.read_bytes() if state_file.exists() else None) == before
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_archive_account_without_archive_fails_closed(workflow_services, preview) -> None:
+    state_file, responses = workflow_services
+    tools.apple_update_preferences(default_archive_mailbox="Archive", default_archive_account="A")
+    responses["mail_list_mailboxes"].mailboxes = [SimpleNamespace(account="A", name="Archive")]
+    before = state_file.read_bytes()
+    tool = tools.apple_preview_archive_message if preview else tools.apple_archive_message
+
+    result = tool("msg-1", archive_account="B")
+
+    assert result.ok is False
+    assert result.error.error_code == "ARCHIVE_MAILBOX_NOT_FOUND"
+    assert state_file.read_bytes() == before
+    assert not state_file.with_name("actions.json").exists()
+
+
+@pytest.mark.parametrize("existing_default", [False, True])
+def test_explicit_archive_pair_preserves_defaults_and_undo(monkeypatch, workflow_services, existing_default) -> None:
+    state_file, _ = workflow_services
+    if existing_default:
+        tools.apple_update_preferences(default_archive_mailbox="Archive", default_archive_account="A")
+    before = state_file.read_bytes() if state_file.exists() else None
+    captured = []
+
+    def move_message(message_id, target_mailbox, target_account=None):
+        captured.append((message_id, target_mailbox, target_account))
+        return SimpleNamespace(message_id=message_id, moved=True, target_mailbox=target_mailbox, target_account=target_account)
+
+    monkeypatch.setattr(tools, "mail_move_message", move_message)
+    preview = tools.apple_preview_archive_message("msg-1", archive_mailbox="Keep", archive_account="B")
+    assert preview.summary == "Move 'Project update' from Inbox to B / Keep."
+
+    result = tools.apple_archive_message(**preview.execution_arguments)
+    action = tools.apple_list_recent_actions().actions[0]
+    undo = tools.apple_undo_action(action.action_id)
+
+    assert result.moved is True
+    assert undo.ok is True
+    assert undo.action.undo_status == "undone"
+    assert captured == [("msg-1", "Keep", "B"), ("msg-1", "Inbox", "B")]
+    assert (state_file.read_bytes() if state_file.exists() else None) == before
+
+
+def test_saved_archive_account_scopes_default_detection(workflow_services) -> None:
+    state_file, _ = workflow_services
+    tools.apple_update_preferences(default_archive_account="B")
+
+    result = tools.apple_detect_defaults(probe_apps=True)
+
+    assert result.ok is True
+    assert result.probe_status == "probed"
+    assert result.count == len(result.detected)
+    preferences = json.loads(state_file.read_text(encoding="utf-8"))
+    assert (preferences["default_archive_mailbox"], preferences["default_archive_account"]) == ("Archived Mail", "B")
+
+
+@pytest.mark.parametrize("target_id", ["list-work", "list-unknown"])
+def test_explicit_reminder_preview_labels_selected_id(monkeypatch, workflow_services, target_id) -> None:
+    state_file, _ = workflow_services
+    tools.apple_update_preferences(default_reminder_list_id="list-default", default_reminder_list_name="Reminders")
+    before = state_file.read_bytes()
+    monkeypatch.setattr(tools, "reminders_create_reminder", lambda **kwargs: SimpleNamespace(
+        ok=True, reminder={"reminder_id": "rem-1", "list_id": kwargs["list_id"], "title": kwargs["title"]},
+    ))
+
+    preview = tools.apple_preview_create_reminder_with_defaults("Follow up", list_id=target_id)
+
+    assert preview.ok is True
+    assert preview.summary == f"Create reminder 'Follow up' in {target_id}."
+    assert preview.execution_arguments["list_id"] == target_id
+    result = tools.apple_create_reminder_with_defaults(**preview.execution_arguments)
+    assert result.reminder["list_id"] == target_id
+    assert state_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("target_id", ["folder-work", "folder-unknown"])
+def test_explicit_note_preview_labels_selected_id(monkeypatch, workflow_services, target_id) -> None:
+    state_file, _ = workflow_services
+    tools.apple_update_preferences(
+        default_notes_folder_id="folder-default", default_notes_folder_name="Notes", default_notes_account_name="iCloud",
+    )
+    before = state_file.read_bytes()
+    monkeypatch.setattr(tools, "notes_create_note", lambda **kwargs: SimpleNamespace(
+        ok=True, note={"note_id": "note-1", "folder_id": kwargs["folder_id"], "title": kwargs["title"]},
+    ))
+
+    preview = tools.apple_preview_create_note_with_defaults("Reference", body_text="hello", folder_id=target_id)
+
+    assert preview.ok is True
+    assert preview.summary == f"Create note 'Reference' in {target_id}."
+    assert preview.execution_arguments["folder_id"] == target_id
+    result = tools.apple_create_note_with_defaults(**preview.execution_arguments)
+    assert result.note["folder_id"] == target_id
+    assert state_file.read_bytes() == before
+
+
+def test_explicit_default_ids_keep_saved_destination_labels(workflow_services) -> None:
+    state_file, _ = workflow_services
+    tools.apple_update_preferences(
+        default_reminder_list_id="list-default", default_reminder_list_name="Reminders",
+        default_notes_folder_id="folder-default", default_notes_folder_name="Notes", default_notes_account_name="iCloud",
+    )
+    before = state_file.read_bytes()
+
+    reminder = tools.apple_preview_create_reminder_with_defaults("Follow up", list_id="list-default")
+    note = tools.apple_preview_create_note_with_defaults("Reference", folder_id="folder-default")
+
+    assert reminder.summary == "Create reminder 'Follow up' in Reminders."
+    assert note.summary == "Create note 'Reference' in iCloud / Notes."
+    assert state_file.read_bytes() == before
+
+
+@pytest.mark.parametrize("domain", ["reminder", "note"])
+def test_defaulted_create_after_preview_still_persists_and_undoes(monkeypatch, workflow_services, domain) -> None:
+    state_file, _ = workflow_services
+    if domain == "reminder":
+        preview = tools.apple_preview_create_reminder_with_defaults("Follow up")
+        create_service, delete_service = "reminders_create_reminder", "reminders_delete_reminder"
+        item_key, id_key, target_key, item_id, target_id = "reminder", "reminder_id", "list_id", "rem-1", "list-default"
+    else:
+        preview = tools.apple_preview_create_note_with_defaults("Reference", body_text="hello")
+        create_service, delete_service = "notes_create_note", "notes_delete_note"
+        item_key, id_key, target_key, item_id, target_id = "note", "note_id", "folder_id", "note-1", "folder-default"
+    assert preview.ok is True
+    assert not state_file.exists()
+    monkeypatch.setattr(tools, create_service, lambda **kwargs: SimpleNamespace(
+        ok=True, **{item_key: {id_key: item_id, target_key: kwargs[target_key], "title": kwargs["title"]}},
+    ))
+    monkeypatch.setattr(tools, delete_service, lambda **kwargs: SimpleNamespace(ok=True, deleted_id=kwargs[id_key]))
+
+    result = getattr(tools, preview.execution_tool)(**preview.execution_arguments)
+    action = tools.apple_list_recent_actions().actions[0]
+    undo = tools.apple_undo_action(action.action_id)
+
+    assert result.ok is True
+    assert getattr(result, item_key)[target_key] == target_id
+    preferences = json.loads(state_file.read_text(encoding="utf-8"))
+    assert preferences["default_reminder_list_id" if domain == "reminder" else "default_notes_folder_id"] == target_id
+    assert action.undo_tool == delete_service
+    assert action.undo_arguments == {id_key: item_id}
+    assert undo.ok is True
+    assert undo.undo_result["deleted_id"] == item_id
+    assert undo.action.undo_status == "undone"
+
+
 def test_apple_archive_message_uses_detected_archive(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(tmp_path / "prefs.json"))
     load_settings.cache_clear()
@@ -1119,6 +1610,8 @@ def test_apple_archive_message_uses_detected_archive(monkeypatch, tmp_path) -> N
 
     assert result.moved is True
     assert result.target_mailbox == "Archive"
+    preferences = tools.apple_get_preferences().preferences
+    assert (preferences.default_archive_mailbox, preferences.default_archive_account) == ("Archive", "iCloud")
 
 
 def test_apple_archive_message_records_undoable_action(monkeypatch, tmp_path) -> None:
@@ -1265,17 +1758,28 @@ def test_notes_append_wrapper_passes_body_text(monkeypatch) -> None:
 def test_messages_send_attachment_wrapper_passes_text(monkeypatch) -> None:
     captured: dict[str, object] = {}
 
-    def fake_send_attachment(recipient, file_path, text=None):
+    def fake_send_attachment(recipient, file_path, text=None, service_name=None):
         captured["recipient"] = recipient
         captured["file_path"] = file_path
         captured["text"] = text
+        captured["service_name"] = service_name
         return {"ok": True}
 
     monkeypatch.setattr(tools, "_messages_send_attachment", fake_send_attachment)
 
-    tools.messages_send_attachment("+15551234567", "/tmp/test.png", text="hello")
+    tools.messages_send_attachment("+15551234567", "/tmp/test.png", text="hello", service_name="SMS")
 
-    assert captured == {"recipient": "+15551234567", "file_path": "/tmp/test.png", "text": "hello"}
+    assert captured == {"recipient": "+15551234567", "file_path": "/tmp/test.png", "text": "hello", "service_name": "SMS"}
+
+
+def test_tools_import_without_the_domain_packages_installed() -> None:
+    # start.sh without uv installs only requirements.txt and finds the domain
+    # packages through ensure_domain_paths. -S skips the editable installs here.
+    root = Path(tools.__file__).resolve().parents[3]
+    paths = [sysconfig.get_path("purelib"), str(root / "AppleMCPCommon" / "src"), str(root / "Apple-Tools-MCP" / "src")]
+    code = f"import sys; sys.path[:0] = {paths!r}; import apple_agent_mcp.tools"
+    completed = subprocess.run([sys.executable, "-I", "-S", "-c", code], capture_output=True, text=True, check=False)
+    assert completed.returncode == 0, completed.stderr[-600:]
 
 
 def test_main_uses_streamable_http_settings(monkeypatch, tmp_path) -> None:
@@ -1431,3 +1935,348 @@ def test_apple_create_reminder_and_note_record_actions(monkeypatch, tmp_path) ->
 
 def teardown_function() -> None:
     load_settings.cache_clear()
+
+
+def test_apple_permission_guide_uses_helper_guidance_for_privacy_domains() -> None:
+    for domain, pane, helper in [
+        ("calendar", "Calendars", "Apple Calendar MCP Helper"),
+        ("reminders", "Reminders", "Apple Reminders MCP Helper"),
+        ("contacts", "Contacts", "Apple Contacts MCP Helper"),
+    ]:
+        guide = tools.apple_permission_guide(domain)
+        text = " ".join(guide.steps + guide.notes)
+        assert guide.domain == domain
+        assert f"System Settings > Privacy & Security > {pane}" in text
+        assert f"'{helper}'" in text
+        assert "tccutil reset" in text
+    assert any("Apple Messages" in note for note in tools.apple_permission_guide("contacts").notes)
+
+
+def test_summarize_mail_results_maps_is_read_to_unread(monkeypatch) -> None:
+    from apple_mail_mcp.models import MessageSearchResponse, MessageSummary
+
+    summary = MessageSummary(
+        message_id="m1", subject="Hi", sender="a@example.com", date_received="2026-10-21",
+        mailbox="Inbox", account="iCloud", is_read=False, preview="",
+    )
+    monkeypatch.setattr(tools, "mail_search_messages", lambda query, limit: MessageSearchResponse(results=[summary], count=1))
+
+    assert tools._summarize_mail_results("*", 5) == [
+        {"message_id": "m1", "subject": "Hi", "sender": "a@example.com", "date_received": "2026-10-21", "mailbox": "Inbox", "unread": True}
+    ]
+
+
+def test_summarize_mail_results_reports_mail_error(monkeypatch) -> None:
+    from apple_mail_mcp.models import ErrorResponse as MailErrorResponse
+
+    monkeypatch.setattr(tools, "mail_search_messages", lambda query, limit: MailErrorResponse(ok=False, error_code="MAIL_UNAVAILABLE", message="Mail is not running."))
+
+    assert tools._summarize_mail_results("*", 5) == [{"error": "Mail is not running."}]
+
+
+def test_completion_lists_shortcut_folder_names(monkeypatch) -> None:
+    from apple_shortcuts_mcp.models import ShortcutFolderInfo, ShortcutFolderListResponse
+
+    monkeypatch.setattr(
+        tools,
+        "shortcuts_list_folders",
+        lambda: ShortcutFolderListResponse(folders=[ShortcutFolderInfo(folder_name="Work", shortcut_count=2)], count=1),
+    )
+    ref = types.ResourceTemplateReference(type="ref/resource", uri="shortcuts://folder/{folder_name}")
+
+    completion = asyncio.run(tools.apple_completion(ref, types.CompletionArgument(name="folder_name", value=""), None))
+
+    assert completion is not None
+    assert completion.values == ["Work"]
+
+
+def test_apple_get_prompt_reports_input_required(monkeypatch) -> None:
+    async def fake_get_prompt(name: str, arguments: dict[str, object] | None = None):
+        return types.InputRequiredResult(
+            input_requests={
+                "user_context": types.ElicitRequest(
+                    params=types.ElicitRequestFormParams(message="Context?", requested_schema={"type": "object", "properties": {}})
+                )
+            }
+        )
+
+    monkeypatch.setattr(tools.mcp, "get_prompt", fake_get_prompt)
+
+    payload = asyncio.run(tools.apple_get_prompt("test_input_required_result_prompt"))
+
+    assert isinstance(payload, tools.AppleErrorResponse)
+    assert payload.error.error_code == "PROMPT_INPUT_REQUIRED"
+
+
+def test_main_falls_back_to_info_for_unknown_log_level(monkeypatch) -> None:
+    from dataclasses import replace
+
+    from apple_agent_mcp import tools as server_tools
+
+    calls: list[dict[str, object]] = []
+    settings = replace(server_tools.load_settings(), transport="streamable-http", log_level="VERBOSE")
+    monkeypatch.setattr(server_tools, "load_settings", lambda: settings)
+    monkeypatch.setattr(server_tools.mcp.settings, "log_level", "INFO")
+    monkeypatch.setattr(server_tools.mcp, "run", lambda **kwargs: calls.append(kwargs))
+
+    server_tools.main()
+
+    assert calls and calls[0]["transport"] == "streamable-http"
+    assert server_tools.mcp.settings.log_level == "INFO"
+    assert server_tools._mcp_log_level(" warn ") == "WARNING"
+
+
+def _break_history(path, how, monkeypatch) -> str:
+    """Break actions.json the way a real failure would, returning the expected error code."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if how == "corrupt":
+        path.write_text("{not json", encoding="utf-8")
+        return "STATE_INVALID_JSON"
+    if how == "not_utf8":
+        path.write_bytes(b"\xff\xfe\x00")
+        return "STATE_INVALID_JSON"
+    if how == "wrong_shape":
+        path.write_text("{}", encoding="utf-8")
+        return "STATE_INVALID_SHAPE"
+    if how == "too_deep":
+        path.write_text("[" * 200000 + "]" * 200000, encoding="utf-8")
+        return "STATE_INVALID_JSON"
+    if how == "huge_number":
+        path.write_text("[" + "1" * 5000 + "]", encoding="utf-8")
+        return "STATE_INVALID_JSON"
+    if how == "unreadable":
+        path.mkdir()
+        return "STATE_READ_FAILED"
+    if how == "blocked":
+        real_exists = Path.exists
+
+        def exists(self, *args, **kwargs):
+            if self == path:
+                raise PermissionError(13, "Permission denied")
+            return real_exists(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "exists", exists)
+        return "STATE_READ_FAILED"
+    if how == "unencodable":
+        def dumps(value, **kwargs):
+            if isinstance(value, list):
+                raise RecursionError("maximum recursion depth exceeded")
+            return json.dumps(value, **kwargs)
+
+        monkeypatch.setattr(state, "json", SimpleNamespace(dumps=dumps, loads=json.loads, JSONDecodeError=json.JSONDecodeError))
+        return "STATE_WRITE_FAILED"
+
+    def fail_write(*args, **kwargs):
+        raise StateStoreError("STATE_WRITE_FAILED", f"Failed to write assistant action history to '{path}'.", "Check filesystem permissions and retry.")
+
+    monkeypatch.setattr(tools, "save_action_history", fail_write)
+    return "STATE_WRITE_FAILED"
+
+
+_HISTORY_FAILURES = ["corrupt", "not_utf8", "too_deep", "huge_number", "wrong_shape", "unreadable", "blocked", "unencodable", "unwritable"]
+
+
+def _assert_warns_not_to_repeat(warnings, phrase, error_code) -> None:
+    assert len(warnings) == 1
+    assert phrase in warnings[0]
+    assert error_code in warnings[0]
+    assert "actions.json" in warnings[0]
+    assert "retry" not in warnings[0].lower()
+
+
+@pytest.fixture
+def stub_sends(monkeypatch, tmp_path):
+    """Route both channels to stubs and count sends, with real temporary state."""
+    monkeypatch.setenv("APPLE_AGENT_MCP_STATE_FILE", str(tmp_path / "prefs.json"))
+    load_settings.cache_clear()
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("Apple apps must not be reached"))
+    sends: list[str] = []
+
+    def send_message(recipient, text):
+        sends.append("messages")
+        return SendResponse(sent=True, recipient=recipient, text=text)
+
+    def send_mail(to, subject="", body="", attachments=None, from_account=None):
+        sends.append("mail")
+        return SendRecord(subject=subject, to=to)
+
+    monkeypatch.setattr(tools, "messages_send_message", send_message)
+    monkeypatch.setattr(tools, "mail_send_message", send_mail)
+    monkeypatch.setattr(
+        tools,
+        "_communication_plan_for",
+        lambda recipient, preferred_channel=None: SimpleNamespace(recommended_channel=preferred_channel, recommended_target=recipient),
+    )
+    return tmp_path / "actions.json", sends
+
+
+@pytest.mark.parametrize("how", _HISTORY_FAILURES)
+@pytest.mark.parametrize(("channel", "phrase"), [("messages", "The message was sent; do not send it again."), ("mail", "The email was sent; do not send it again.")])
+def test_send_reports_success_when_history_cannot_be_saved(monkeypatch, stub_sends, channel, phrase, how) -> None:
+    history, sends = stub_sends
+    error_code = _break_history(history, how, monkeypatch)
+
+    result = tools.apple_send_communication("alice@example.com", "hello", preferred_channel=channel)
+
+    assert sends == [channel]
+    assert result.ok is True
+    assert result.channel == channel
+    assert result.action_id is None
+    assert result.result
+    _assert_warns_not_to_repeat(result.warnings, phrase, error_code)
+
+
+@pytest.mark.parametrize("channel", ["messages", "mail"])
+def test_send_records_history_without_a_warning_when_it_can(stub_sends, channel) -> None:
+    _, sends = stub_sends
+
+    result = tools.apple_send_communication("alice@example.com", "hello", preferred_channel=channel)
+
+    assert sends == [channel]
+    assert result.action_id == tools.apple_list_recent_actions().actions[0].action_id
+    assert result.warnings == []
+
+
+def test_send_still_fails_before_sending_when_preferences_are_corrupt(stub_sends, tmp_path) -> None:
+    _, sends = stub_sends
+    (tmp_path / "prefs.json").write_text("{not json", encoding="utf-8")
+
+    result = tools.apple_send_communication("alice@example.com", "hello", preferred_channel="mail")
+
+    assert sends == []
+    assert result.ok is False
+    assert result.error.error_code == "STATE_INVALID_JSON"
+
+
+def _reminder_response(**kwargs) -> ReminderResponse:
+    return ReminderResponse(reminder=ReminderDetail(reminder_id="rem-1", title=kwargs["title"], list_id=kwargs["list_id"], list_name="Reminders"))
+
+
+def _note_response(**kwargs) -> NoteResponse:
+    return NoteResponse(note=NoteDetail(note_id="note-1", title=kwargs["title"], account_id="acct-1", account_name="iCloud", folder_id=kwargs["folder_id"], folder_name="Notes"))
+
+
+def _counted(calls, name, result):
+    def call(*args, **kwargs):
+        calls.append(name)
+        return result(*args, **kwargs)
+
+    return call
+
+
+@pytest.fixture
+def stub_writes(monkeypatch, workflow_services):
+    """Stub the archive, reminder, and note writes on top of the workflow services."""
+    state_file, _ = workflow_services
+    tools.apple_update_preferences(
+        default_reminder_list_id="list-default", default_notes_folder_id="folder-default", default_archive_mailbox="Archive", default_archive_account="A",
+    )
+    calls: list[str] = []
+    monkeypatch.setattr(tools, "reminders_create_reminder", _counted(calls, "reminder", _reminder_response))
+    monkeypatch.setattr(tools, "notes_create_note", _counted(calls, "note", _note_response))
+    monkeypatch.setattr(tools, "mail_move_message", _counted(calls, "move", lambda message_id, target_mailbox, target_account=None: MoveRecord(message_id=message_id, moved=True, target_mailbox=target_mailbox)))
+    return state_file.with_name("actions.json"), calls
+
+
+_FINISHED_WRITES = [
+    ("apple_archive_message", {"message_id": "msg-1"}, "move", "The message was moved; do not move it again."),
+    ("apple_create_reminder_with_defaults", {"title": "Follow up"}, "reminder", "The reminder was created; do not create it again."),
+    ("apple_create_note_with_defaults", {"title": "Reference"}, "note", "The note was created; do not create it again."),
+]
+
+
+@pytest.mark.parametrize("how", _HISTORY_FAILURES)
+@pytest.mark.parametrize(("tool_name", "arguments", "call", "phrase"), _FINISHED_WRITES)
+def test_finished_write_reports_success_when_history_cannot_be_saved(monkeypatch, stub_writes, tool_name, arguments, call, phrase, how) -> None:
+    history, calls = stub_writes
+    error_code = _break_history(history, how, monkeypatch)
+
+    result = getattr(tools, tool_name)(**arguments)
+
+    assert calls == [call]
+    assert not isinstance(result, tools.AppleErrorResponse)
+    _assert_warns_not_to_repeat(result.warnings, phrase, error_code)
+
+
+@pytest.mark.parametrize(("tool_name", "arguments", "call", "phrase"), _FINISHED_WRITES)
+def test_history_warning_reaches_mcp_clients(stub_writes, tool_name, arguments, call, phrase) -> None:
+    history, calls = stub_writes
+    history.write_text("{not json", encoding="utf-8")
+
+    async def run():
+        async with Client(tools.mcp) as client:
+            return await client.call_tool(tool_name, arguments)
+
+    response = asyncio.run(run())
+
+    assert calls == [call]
+    assert response.is_error is False
+    _assert_warns_not_to_repeat(response.structured_content["result"]["warnings"], phrase, "STATE_INVALID_JSON")
+
+
+def test_finished_write_omits_warnings_when_history_is_saved(stub_writes) -> None:
+    for tool_name, arguments, _, _ in _FINISHED_WRITES:
+        assert not hasattr(getattr(tools, tool_name)(**arguments), "warnings")
+
+
+def test_follow_up_keeps_what_it_created_when_history_cannot_be_saved(monkeypatch, stub_writes) -> None:
+    history, calls = stub_writes
+    history.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(tools, "mail_get_message", lambda message_id: SimpleNamespace(
+        message_id=message_id, subject="Project update", sender="alice@example.com", date_received="2026-04-01 09:00:00", to=[], cc=[], body_text="Hello",
+    ))
+
+    result = tools.apple_capture_follow_up_from_mail("msg-1")
+
+    assert calls == ["reminder", "note"]
+    assert result.reminder["reminder"]["reminder_id"] == "rem-1"
+    assert result.note["note"]["note_id"] == "note-1"
+    assert len(result.warnings) == 2
+    assert "The reminder was created; do not create it again." in result.warnings[0]
+    assert "The note was created; do not create it again." in result.warnings[1]
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments", "undo_tool", "undo_result"),
+    [
+        ("apple_create_note_with_defaults", {"title": "Plan"}, "notes_delete_note", SimpleNamespace(deleted=False)),
+        ("apple_archive_message", {"message_id": "msg-1"}, "mail_move_message", SimpleNamespace(moved=False)),
+    ],
+)
+def test_undo_that_changed_nothing_is_not_reported_as_undone(monkeypatch, stub_writes, tool_name, arguments, undo_tool, undo_result) -> None:
+    getattr(tools, tool_name)(**arguments)
+    action_id = tools.apple_list_recent_actions().actions[0].action_id
+    monkeypatch.setattr(tools, undo_tool, lambda **kwargs: undo_result)
+
+    result = tools.apple_undo_action(action_id)
+
+    assert result.ok is False
+    assert result.error.error_code == "UNDO_FAILED"
+    assert tools.apple_list_recent_actions().actions[0].undo_status == "failed"
+
+
+def test_undo_that_changed_nothing_never_says_undone_when_history_is_broken(monkeypatch, stub_writes) -> None:
+    history, _ = stub_writes
+    tools.apple_create_note_with_defaults(title="Plan")
+    action_id = tools.apple_list_recent_actions().actions[0].action_id
+    monkeypatch.setattr(tools, "notes_delete_note", lambda **kwargs: SimpleNamespace(deleted=False))
+    _break_history(history, "unwritable", monkeypatch)
+
+    result = tools.apple_undo_action(action_id)
+
+    assert result.ok is False
+    assert "undone" not in result.error.message
+
+
+def test_undo_reports_success_when_history_cannot_be_updated(monkeypatch, stub_writes) -> None:
+    history, calls = stub_writes
+    tools.apple_archive_message("msg-1")
+    action_id = tools.apple_list_recent_actions().actions[0].action_id
+    _break_history(history, "unwritable", monkeypatch)
+
+    result = tools.apple_undo_action(action_id)
+
+    assert calls == ["move", "move"]
+    assert result.ok is True
+    assert result.action.undo_status == "undone"
+    _assert_warns_not_to_repeat(result.warnings, "The action was undone; do not undo it again.", "STATE_WRITE_FAILED")

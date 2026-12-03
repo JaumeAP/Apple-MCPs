@@ -9,7 +9,7 @@ async def files_list_recent_locations(
     client: MCPToolCaller,
     limit: int | None = None
 ) -> Any:
-    """Files List Recent Locations
+    """List Recent Locations
 
     List recently active parent folders across the allowed roots, including iCloud-aware metadata.
 

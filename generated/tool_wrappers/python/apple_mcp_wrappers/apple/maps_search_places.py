@@ -10,7 +10,7 @@ async def maps_search_places(
     query: str,
     limit: int | None = None
 ) -> Any:
-    """Maps Search Places
+    """Search Places
 
     Search Apple Maps for matching places.
 

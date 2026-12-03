@@ -12,7 +12,7 @@ async def notes_create_note(
     body_html: str | None = None,
     tags: list[Any] | None = None
 ) -> Any:
-    """Notes Create Note
+    """Create Note
 
     Create a new note in a folder.
 

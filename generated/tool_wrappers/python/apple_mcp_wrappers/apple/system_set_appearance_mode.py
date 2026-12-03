@@ -9,7 +9,7 @@ async def system_set_appearance_mode(
     client: MCPToolCaller,
     mode: str
 ) -> Any:
-    """System Set Appearance Mode
+    """Set Appearance Mode
 
     Set macOS appearance mode to light or dark.
 

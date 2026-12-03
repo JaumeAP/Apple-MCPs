@@ -10,7 +10,7 @@ async def files_move_path(
     source: str,
     destination: str
 ) -> Any:
-    """Files Move Path
+    """Move Path
 
     Move or rename a file or folder inside the allowed roots. An allowed root, or a folder that contains one, is never moved, and the destination may not have a segment that starts with a dot.
 

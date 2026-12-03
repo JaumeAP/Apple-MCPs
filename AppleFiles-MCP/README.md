@@ -74,8 +74,10 @@ Running from a clone instead? Use `/path/to/Apple-MCPs/AppleFiles-MCP/start.sh` 
 Claude Code:
 
 ```bash
-claude mcp add --transport stdio --scope project apple-files -- uvx apple-files-mcp
+claude mcp add --transport stdio --scope user apple-files -- uvx apple-files-mcp
 ```
+
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
 
 ## Transport
 
@@ -109,3 +111,5 @@ claude mcp add --transport stdio --scope project apple-files -- uvx apple-files-
 - Call `files_health` first
 - If access looks wrong, call `files_permission_guide`
 - Confirm `APPLE_FILES_MCP_ALLOWED_ROOTS` before any file mutation workflow
+
+Moves reject an existing destination, including files, folders and symbolic links. An allowed root, or a folder that contains one, cannot be moved or deleted. Moving or deleting a symbolic link operates on the link itself; reads still resolve the target and enforce allowed roots. Text reads accept `max_bytes` from 1 through 10485760, read only that bounded prefix (at most 1000000 bytes per call), and reject non-regular files.

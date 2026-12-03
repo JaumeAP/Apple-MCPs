@@ -1,5 +1,136 @@
+import CoreFoundation
+import Darwin
 import EventKit
 import Foundation
+
+// BEGIN SHARED HELPER RESPONSIBILITY
+// Keep this block identical in apple_pim_bridge.swift and contacts_bridge.swift;
+// scripts/check_bridge_sync.sh compares the copies.
+//
+// macOS privacy (TCC) decides access for the *responsible* process, not for this
+// helper. A helper spawned by an MCP server inherits the app that started the
+// server (Claude, Terminal, an Electron editor), so that app's grant and its
+// Info.plist usage descriptions decide. An app without a Contacts or Reminders
+// usage description can never be prompted and never appears in System Settings.
+// When the launching app has no grant, the helper re-runs itself with
+// responsibility disclaimed, so macOS evaluates this signed helper bundle and its
+// own usage descriptions instead. Apps that already have access keep working
+// unchanged because the helper only relaunches when access is missing.
+let selfResponsibleEnvironmentKey = "APPLE_MCPS_HELPER_SELF_RESPONSIBLE"
+var selfResponsibleChild: pid_t = 0
+
+func responsibleProcessID() -> pid_t? {
+    typealias ResponsibleFor = @convention(c) (pid_t) -> pid_t
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_get_pid_responsible_for_pid") else {
+        return nil
+    }
+    let pid = unsafeBitCast(symbol, to: ResponsibleFor.self)(getpid())
+    return pid > 0 ? pid : nil
+}
+
+/// True when macOS attributes privacy requests to this helper itself.
+func helperIsSelfResponsible() -> Bool {
+    guard let responsible = responsibleProcessID() else {
+        return getenv(selfResponsibleEnvironmentKey) != nil
+    }
+    return responsible == getpid()
+}
+
+func helperDisplayName() -> String {
+    let info = Bundle.main.infoDictionary ?? [:]
+    return (info["CFBundleDisplayName"] as? String) ?? (info["CFBundleName"] as? String) ?? ProcessInfo.processInfo.processName
+}
+
+func helperBundleIdentifier() -> String {
+    Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+}
+
+/// The name System Settings shows for the app macOS holds responsible, for messages.
+func responsibleAppName() -> String {
+    if helperIsSelfResponsible() {
+        return helperDisplayName()
+    }
+    guard let pid = responsibleProcessID() else {
+        return "the app that started this MCP server"
+    }
+    var buffer = [CChar](repeating: 0, count: 4096)
+    guard proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 else {
+        return "the app that started this MCP server"
+    }
+    let path = String(cString: buffer)
+    if let range = path.range(of: ".app/", options: .backwards) {
+        let bundlePath = String(path[..<range.lowerBound])
+        return (bundlePath as NSString).lastPathComponent
+    }
+    return (path as NSString).lastPathComponent
+}
+
+/// Where to grant access, written for a person or an agent relaying it.
+func privacyGuidance(pane: String, tccService: String) -> String {
+    let helper = helperDisplayName()
+    if helperIsSelfResponsible() {
+        return "Open System Settings > Privacy & Security > \(pane) and turn on '\(helper)'. "
+            + "If '\(helper)' is not listed, run `tccutil reset \(tccService) \(helperBundleIdentifier())` in Terminal, "
+            + "then retry this tool and choose Allow in the macOS prompt."
+    }
+    let host = responsibleAppName()
+    return "Open System Settings > Privacy & Security > \(pane) and turn on '\(host)', the app macOS holds responsible for this MCP server. "
+        + "If '\(host)' is not listed, it cannot ask for \(pane) access (its Info.plist has no \(pane) usage description) "
+        + "and this macOS version did not let the helper ask for itself; start the MCP server from an app that can, then retry."
+}
+
+/// Re-runs this helper as its own responsible process and exits with its status.
+/// Returns only when that is impossible (already self-responsible, or the
+/// private responsibility API is unavailable), so callers fall back to the
+/// launching app's permission.
+func relaunchAsSelfResponsible() {
+    guard getenv(selfResponsibleEnvironmentKey) == nil, !helperIsSelfResponsible() else {
+        return
+    }
+    typealias SetDisclaim = @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Bool) -> Int32
+    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "responsibility_spawnattrs_setdisclaim"),
+          let executable = Bundle.main.executablePath ?? CommandLine.arguments.first else {
+        return
+    }
+    var attributes: posix_spawnattr_t?
+    guard posix_spawnattr_init(&attributes) == 0 else {
+        return
+    }
+    defer { posix_spawnattr_destroy(&attributes) }
+    guard unsafeBitCast(symbol, to: SetDisclaim.self)(&attributes, true) == 0 else {
+        return
+    }
+    var environment = ProcessInfo.processInfo.environment
+    environment[selfResponsibleEnvironmentKey] = "1"
+    let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + CommandLine.arguments.dropFirst()).map { strdup($0) } + [nil]
+    let envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+    defer {
+        argv.forEach { free($0) }
+        envp.forEach { free($0) }
+    }
+    var child: pid_t = 0
+    // The child inherits stdin, stdout and stderr, so callers see its output unchanged.
+    guard posix_spawn(&child, executable, nil, &attributes, argv, envp) == 0 else {
+        return
+    }
+    selfResponsibleChild = child
+    for signalNumber in [SIGTERM, SIGINT, SIGHUP] {
+        signal(signalNumber) { received in
+            if selfResponsibleChild > 0 {
+                kill(selfResponsibleChild, received)
+            }
+        }
+    }
+    var status: Int32 = 0
+    while waitpid(child, &status, 0) == -1 {
+        if errno != EINTR {
+            Foundation.exit(70)
+        }
+    }
+    let terminatingSignal = status & 0x7f
+    Foundation.exit(terminatingSignal == 0 ? (status >> 8) & 0xff : 128 + terminatingSignal)
+}
+// END SHARED HELPER RESPONSIBILITY
 
 struct BridgeFailure: Error {
     let errorCode: String
@@ -59,7 +190,20 @@ struct EventRecord: Encodable {
     let location: String?
     let notes: String?
     let recurrence_rule: RecurrenceInfo?
+    let recurring: Bool
     let attendees: [AttendeeInfo]?
+    let alarms: [AlarmInfo]?
+}
+
+struct AlarmInfo: Encodable {
+    // Relative offsets are signed minutes. Location offsets are raw EventKit
+    // values, not a guaranteed travel-time estimate. An unrepresentable offset
+    // is omitted rather than trapping while serializing an external alarm.
+    let type: String
+    let offset_minutes: Int?
+    let absolute: String?
+    let proximity: String?
+    let location_title: String?
 }
 
 struct RecurrenceInfo: Encodable {
@@ -83,6 +227,22 @@ struct ReminderListMutationPayload: Encodable {
 struct BooleanMutationPayload: Encodable {
     let deleted: Bool
     let object_id: String
+}
+
+struct EventDeletionPayload: Encodable {
+    let deleted: Bool
+    let object_id: String
+    let scope: String?
+    let occurrence_start: String?
+}
+
+// Which events of a repeating series a write applies to. EventKit has only
+// this-event and future-events spans; `series` is future-events applied from the
+// series' first occurrence.
+enum EventScope: String {
+    case occurrence
+    case following
+    case series
 }
 
 struct ListPayload<T: Encodable>: Encodable {
@@ -110,6 +270,9 @@ struct AccessStatusPayload: Encodable {
     let can_write_events: Bool
     let message: String?
     let suggestion: String?
+    // The app macOS checks for this access, and whether that is the helper itself.
+    var tcc_client: String = responsibleAppName()
+    var helper_is_responsible: Bool = helperIsSelfResponsible()
 }
 
 @main
@@ -214,7 +377,11 @@ struct ApplePIMBridge {
             let calendars = store.calendars(for: .event).map(calendarRecord).sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending }
             return try encode(ListPayload(count: calendars.count, items: calendars))
         case "calendar-access-status":
+            relaunchIfAccessMissing(.event)
             return try encode(calendarAccessStatus())
+        case "reminders-access-status":
+            relaunchIfAccessMissing(.reminder)
+            return try encode(remindersAccessStatus())
         case "list-calendar-events":
             let store = EKEventStore()
             try ensureAccess(store: store, entityType: .event)
@@ -257,10 +424,11 @@ struct ApplePIMBridge {
         case "delete-calendar-event":
             let store = EKEventStore()
             try ensureAccess(store: store, entityType: .event)
-            guard arguments.count == 1 else {
+            guard arguments.count == 1 || arguments.count == 2 else {
                 throw usageError(command)
             }
-            return try encode(try deleteEvent(store: store, eventID: arguments[0]))
+            let options = arguments.count == 2 ? try decodeJSONObject(arguments[1]) : [:]
+            return try encode(try deleteEvent(store: store, eventID: arguments[0], options: options))
         case "create-reminder-list":
             let store = EKEventStore()
             try ensureAccess(store: store, entityType: .reminder)
@@ -426,14 +594,30 @@ struct ApplePIMBridge {
         return "\(event.calendarItemIdentifier)@\(isoString(event.occurrenceDate ?? event.startDate))"
     }
 
-    // Resolves an occurrence id from `eventID(_:)`. A bare id (older clients,
-    // non-recurring events) resolves to the first occurrence of a series.
-    static func resolveEvent(store: EKEventStore, eventID: String) -> EKEvent? {
-        if let separator = eventID.lastIndex(of: "@"),
-           let occurrence = isoFormatter.date(from: String(eventID[eventID.index(after: separator)...])) {
-            let baseID = String(eventID[..<separator])
+    static func occurrenceIDParts(_ eventID: String) -> (baseID: String, occurrence: Date)? {
+        guard let separator = eventID.lastIndex(of: "@"),
+              let occurrence = isoFormatter.date(from: String(eventID[eventID.index(after: separator)...])) else {
+            return nil
+        }
+        return (String(eventID[..<separator]), occurrence)
+    }
+
+    // Resolves an occurrence id from `eventID(_:)`; a bare id (older clients,
+    // non-recurring events) resolves to the first occurrence of a series. Then
+    // Calendar.app UIDs, which EventKit exposes as external identifiers: earlier
+    // releases handed out bare UIDs as event ids under write-only access, so they
+    // must keep resolving once full access is granted. A UID shared by several
+    // events (detached recurrence occurrences) is reported as ambiguous so the
+    // caller can fall back to automation.
+    static func resolveEvent(store: EKEventStore, eventID: String) throws -> EKEvent {
+        let notFound = BridgeFailure(
+            errorCode: "EVENT_NOT_FOUND",
+            message: "No event matched '\(eventID)'.",
+            suggestion: "List calendar events first to discover valid ids."
+        )
+        if let (baseID, occurrence) = occurrenceIDParts(eventID) {
             guard let series = store.calendarItem(withIdentifier: baseID) as? EKEvent else {
-                return nil
+                throw notFound
             }
             func find(from start: Date, to end: Date) -> EKEvent? {
                 let predicate = store.predicateForEvents(withStart: start, end: end, calendars: [series.calendar])
@@ -446,22 +630,38 @@ struct ApplePIMBridge {
             // searched for within a year either side.
             // ponytail: an occurrence moved more than a year away is not found.
             let year: TimeInterval = 366 * 24 * 3600
-            return find(from: occurrence, to: occurrence.addingTimeInterval(1))
-                ?? find(from: occurrence.addingTimeInterval(-year), to: occurrence.addingTimeInterval(year))
+            guard let found = find(from: occurrence, to: occurrence.addingTimeInterval(1))
+                ?? find(from: occurrence.addingTimeInterval(-year), to: occurrence.addingTimeInterval(year)) else {
+                throw notFound
+            }
+            return found
         }
         // Emitted ids are calendarItemIdentifier values; eventIdentifier is
         // still accepted for ids stored by earlier versions.
-        return store.calendarItem(withIdentifier: eventID) as? EKEvent ?? store.event(withIdentifier: eventID)
+        if let event = store.calendarItem(withIdentifier: eventID) as? EKEvent ?? store.event(withIdentifier: eventID) {
+            return event
+        }
+        if !eventID.hasPrefix("applescript::") {
+            var seen = Set<String>()
+            let matches = store.calendarItems(withExternalIdentifier: eventID)
+                .compactMap { $0 as? EKEvent }
+                .filter { seen.insert($0.eventIdentifier ?? $0.calendarItemIdentifier).inserted }
+            if matches.count == 1 {
+                return matches[0]
+            }
+            if matches.count > 1 {
+                throw BridgeFailure(
+                    errorCode: "EVENT_ID_AMBIGUOUS",
+                    message: "Calendar UID '\(eventID)' matches \(matches.count) events.",
+                    suggestion: "List calendar events and use the returned event_id."
+                )
+            }
+        }
+        throw notFound
     }
 
     static func getEvent(store: EKEventStore, eventID: String) throws -> EventRecord {
-        guard let event = resolveEvent(store: store, eventID: eventID) else {
-            throw BridgeFailure(
-                errorCode: "EVENT_NOT_FOUND",
-                message: "No event matched '\(eventID)'.",
-                suggestion: "List calendar events first to discover valid ids."
-            )
-        }
+        let event = try resolveEvent(store: store, eventID: eventID)
         return eventRecord(event)
     }
 
@@ -473,20 +673,13 @@ struct ApplePIMBridge {
             if eventID.hasPrefix("applescript::") || eventID.hasPrefix("uid:") {
                 return BatchEventRecord(event_id: eventID, found: false, event: nil, error_code: "UNSUPPORTED_IDENTIFIER")
             }
-            guard let event = resolveEvent(store: store, eventID: eventID) else {
-                return BatchEventRecord(
-                    event_id: eventID,
-                    found: false,
-                    event: nil,
-                    error_code: "EVENT_NOT_FOUND"
-                )
+            do {
+                let event = try resolveEvent(store: store, eventID: eventID)
+                return BatchEventRecord(event_id: eventID, found: true, event: eventRecord(event), error_code: nil)
+            } catch {
+                let code = (error as? BridgeFailure)?.errorCode ?? "UNEXPECTED_ERROR"
+                return BatchEventRecord(event_id: eventID, found: false, event: nil, error_code: code)
             }
-            return BatchEventRecord(
-                event_id: eventID,
-                found: true,
-                event: eventRecord(event),
-                error_code: nil
-            )
         }
     }
 
@@ -515,38 +708,190 @@ struct ApplePIMBridge {
     }
 
     static func updateEvent(store: EKEventStore, eventID: String, payload: [String: Any]) throws -> EventRecord {
-        guard let event = resolveEvent(store: store, eventID: eventID) else {
-            throw BridgeFailure(
-                errorCode: "EVENT_NOT_FOUND",
-                message: "No event matched '\(eventID)'.",
-                suggestion: "List calendar events first to discover valid ids."
-            )
+        let event = try resolveEvent(store: store, eventID: eventID)
+        let (target, scope) = try scopedEvent(store: store, event: event, eventID: eventID, options: payload, action: "updated")
+        var fields = payload
+        let saveTarget: EKEvent
+        if scope == .series {
+            let first = try seriesFirstOccurrence(store: store, event: event)
+            // Times given for one occurrence move the whole series by the same amount.
+            if let start = try optionalDate(payload, field: "start") {
+                fields["start"] = isoString(first.startDate.addingTimeInterval(start.timeIntervalSince(target.startDate)))
+            }
+            if let end = try optionalDate(payload, field: "end") {
+                fields["end"] = isoString(first.endDate.addingTimeInterval(end.timeIntervalSince(target.endDate)))
+            }
+            saveTarget = first
+        } else {
+            saveTarget = target
         }
-        try applyEventFields(store: store, event: event, payload: payload, isCreate: false)
-        guard event.endDate > event.startDate else {
+        try applyEventFields(store: store, event: saveTarget, payload: fields, isCreate: false)
+        guard saveTarget.endDate > saveTarget.startDate else {
             throw BridgeFailure(
                 errorCode: "INVALID_INPUT",
                 message: "The end date must be later than the start date.",
                 suggestion: "Provide a valid start and end."
             )
         }
-        try store.save(event, span: .thisEvent, commit: true)
-        return eventRecord(event)
+        try store.save(saveTarget, span: span(for: scope), commit: true)
+        return eventRecord(saveTarget)
     }
 
-    static func deleteEvent(store: EKEventStore, eventID: String) throws -> BooleanMutationPayload {
-        guard let event = resolveEvent(store: store, eventID: eventID) else {
+    static func deleteEvent(store: EKEventStore, eventID: String, options: [String: Any]) throws -> EventDeletionPayload {
+        let event = try resolveEvent(store: store, eventID: eventID)
+        let (target, scope) = try scopedEvent(store: store, event: event, eventID: eventID, options: options, action: "deleted")
+        let occurrenceStart: Date? = scope == .series || scope == nil ? nil : target.startDate
+        let removed = scope == .series ? try seriesFirstOccurrence(store: store, event: event) : target
+        let calendar: EKCalendar = event.calendar
+        let key = seriesKey(event)
+        let removedItem = removed.calendarItemIdentifier
+        try store.remove(removed, span: span(for: scope), commit: true)
+        store.reset()
+        // Report what is actually gone: the targeted occurrence, or the whole event or series.
+        let survived: Bool
+        if let occurrenceStart {
+            survived = occurrences(store: store, calendar: calendar, seriesKey: key, start: occurrenceStart)
+                .contains { $0.calendarItemIdentifier == removedItem }
+        } else if scope == .series {
+            survived = !seriesEvents(store: store, calendar: calendar, seriesKey: key).isEmpty
+        } else {
+            survived = (try? resolveEvent(store: store, eventID: eventID)) != nil
+        }
+        return EventDeletionPayload(
+            deleted: !survived,
+            object_id: eventID,
+            scope: scope?.rawValue,
+            occurrence_start: occurrenceStart.map(isoString)
+        )
+    }
+
+    static func span(for scope: EventScope?) -> EKSpan {
+        switch scope {
+        case .following, .series: return .futureEvents
+        case .occurrence, nil: return .thisEvent
+        }
+    }
+
+    // A write to a repeating event must say which occurrences it covers, so a
+    // caller cannot change or delete the wrong ones by passing only the series id.
+    // Non-repeating events ignore the scope.
+    static func scopedEvent(
+        store: EKEventStore, event: EKEvent, eventID: String, options: [String: Any], action: String
+    ) throws -> (EKEvent, EventScope?) {
+        var scope: EventScope? = nil
+        if let raw = stringValue(options, field: "scope") {
+            guard let parsed = EventScope(rawValue: raw) else {
+                throw BridgeFailure(
+                    errorCode: "INVALID_INPUT",
+                    message: "Unknown scope '\(raw)'.",
+                    suggestion: "Use scope 'occurrence', 'following' or 'series'."
+                )
+            }
+            scope = parsed
+        }
+        guard isInSeries(event) else {
+            return (event, nil)
+        }
+        let title = event.title ?? "This event"
+        guard let scope else {
             throw BridgeFailure(
-                errorCode: "EVENT_NOT_FOUND",
-                message: "No event matched '\(eventID)'.",
-                suggestion: "List calendar events first to discover valid ids."
+                errorCode: "RECURRING_EVENT_SCOPE_REQUIRED",
+                message: "'\(title)' repeats, so nothing was \(action).",
+                suggestion: "Ask the user whether they mean one occurrence, that occurrence and all following ones, or the whole series. "
+                    + "Then call again with scope 'occurrence', 'following' or 'series', and for 'occurrence' or 'following' "
+                    + "pass occurrence_start_iso set to that occurrence's start from calendar_list_events."
             )
         }
-        // No tool exposes a series option: `.thisEvent` never touches other
-        // occurrences of a recurring event. Which occurrence is removed depends
-        // on the id: see `resolveEvent`.
-        try store.remove(event, span: .thisEvent, commit: true)
-        return BooleanMutationPayload(deleted: true, object_id: eventID)
+        guard let rawStart = stringValue(options, field: "occurrence_start") else {
+            // A detached occurrence's own id, or an "<id>@<date>" occurrence id,
+            // already names one occurrence.
+            if scope == .series || event.isDetached || occurrenceIDParts(eventID) != nil {
+                return (event, scope)
+            }
+            throw BridgeFailure(
+                errorCode: "OCCURRENCE_REQUIRED",
+                message: "'\(title)' repeats; scope '\(scope.rawValue)' needs the occurrence to start from, so nothing was \(action).",
+                suggestion: "Pass occurrence_start_iso set to the occurrence's start from calendar_list_events, or use scope 'series' for every occurrence."
+            )
+        }
+        return (try eventOccurrence(store: store, event: event, start: try parseDate(rawStart)), scope)
+    }
+
+    // Calendar.app's UID, shared by a series and its detached occurrences (which
+    // get their own calendar item identifiers once edited on their own). Local
+    // calendars append "/RID=<recurrence id>" to a detached occurrence's UID.
+    static func seriesKey(_ event: EKEvent) -> String {
+        guard let external = event.calendarItemExternalIdentifier else {
+            return event.calendarItemIdentifier
+        }
+        return external.components(separatedBy: "/RID=").first ?? external
+    }
+
+    static func isInSeries(_ event: EKEvent) -> Bool {
+        event.hasRecurrenceRules || event.isDetached
+    }
+
+    static func seriesEvents(store: EKEventStore, calendar: EKCalendar, seriesKey: String) -> [EKEvent] {
+        store.calendarItems(withExternalIdentifier: seriesKey)
+            .compactMap { $0 as? EKEvent }
+            .filter { $0.calendar.calendarIdentifier == calendar.calendarIdentifier }
+    }
+
+    // The series' own first occurrence, reached even from a detached occurrence,
+    // so a series-wide write covers every occurrence rather than starting midway.
+    static func seriesFirstOccurrence(store: EKEventStore, event: EKEvent) throws -> EKEvent {
+        guard event.isDetached else {
+            // An occurrence id resolves to a later occurrence; the bare
+            // identifier resolves to the first one.
+            return store.calendarItem(withIdentifier: event.calendarItemIdentifier) as? EKEvent ?? event
+        }
+        let candidates = seriesEvents(store: store, calendar: event.calendar, seriesKey: seriesKey(event))
+            .filter { !$0.isDetached }
+        guard let first = candidates.min(by: { $0.startDate < $1.startDate }) else {
+            throw BridgeFailure(
+                errorCode: "EVENT_NOT_FOUND",
+                message: "Could not find the series that '\(event.title ?? "this event")' belongs to.",
+                suggestion: "List calendar events again and retry with an event_id from the series."
+            )
+        }
+        return first
+    }
+
+    // The occurrence of `event`'s series that starts, or originally started, at `start`.
+    // An edited occurrence moved onto another occurrence's start matches too, so the
+    // event the caller named wins, and a remaining tie is refused rather than guessed.
+    static func eventOccurrence(store: EKEventStore, event: EKEvent, start: Date) throws -> EKEvent {
+        let matches = occurrences(store: store, calendar: event.calendar, seriesKey: seriesKey(event), start: start)
+        let named = matches.filter { $0.calendarItemIdentifier == event.calendarItemIdentifier }
+        let candidates = named.isEmpty ? matches : named
+        guard candidates.count == 1 else {
+            let title = event.title ?? "This event"
+            if candidates.isEmpty {
+                throw BridgeFailure(
+                    errorCode: "OCCURRENCE_NOT_FOUND",
+                    message: "'\(title)' has no occurrence starting at \(isoString(start)).",
+                    suggestion: "List calendar events and pass that occurrence's start exactly as occurrence_start_iso."
+                )
+            }
+            throw BridgeFailure(
+                errorCode: "OCCURRENCE_AMBIGUOUS",
+                message: "\(candidates.count) occurrences of '\(title)' start at \(isoString(start)).",
+                suggestion: "List calendar events and pass the event_id of the occurrence you mean; an occurrence edited on its own has its own event_id."
+            )
+        }
+        return candidates[0]
+    }
+
+    static func occurrences(store: EKEventStore, calendar: EKCalendar, seriesKey: String, start: Date) -> [EKEvent] {
+        let window = store.predicateForEvents(
+            withStart: start.addingTimeInterval(-86_400),
+            end: start.addingTimeInterval(86_400),
+            calendars: [calendar]
+        )
+        let startsAt = { (date: Date?) in date.map { abs($0.timeIntervalSince(start)) < 1 } ?? false }
+        return store.events(matching: window).filter { candidate in
+            Self.seriesKey(candidate) == seriesKey && (startsAt(candidate.startDate) || startsAt(candidate.occurrenceDate))
+        }
     }
 
     static func applyReminderFields(store: EKEventStore, reminder: EKReminder, payload: [String: Any], isCreate: Bool) throws {
@@ -633,6 +978,61 @@ struct ApplePIMBridge {
                 event.recurrenceRules = nil
             }
         }
+        if let rawAlarms = payload["alarms"] {
+            let alarms = try eventAlarms(rawAlarms)
+            event.alarms = alarms.isEmpty ? nil : alarms
+        }
+    }
+
+    static let maxAlarmMinutes = 525600.0
+    static let maxEventAlarms = 100
+
+    static func eventAlarms(_ rawAlarms: Any) throws -> [EKAlarm] {
+        guard let entries = rawAlarms as? [[String: Any]], entries.count <= maxEventAlarms else {
+            throw BridgeFailure(
+                errorCode: "INVALID_INPUT",
+                message: "alarms must be an array of at most 100 objects; use [] to clear.",
+                suggestion: "Omit alarms to leave them unchanged."
+            )
+        }
+        return try entries.map { entry in
+            guard entry.count == 1 else {
+                throw BridgeFailure(errorCode: "INVALID_INPUT", message: "Each alarm requires exactly one supported field.", suggestion: nil)
+            }
+            if let rawMinutes = entry["minutes_before"] {
+                let minutes: Double?
+                if let number = rawMinutes as? NSNumber {
+                    // JSON booleans bridge to NSNumber; never accept them as offsets.
+                    guard CFGetTypeID(number) != CFBooleanGetTypeID() else {
+                        throw BridgeFailure(errorCode: "INVALID_INPUT", message: "minutes_before must be a number, not a boolean.", suggestion: nil)
+                    }
+                    minutes = number.doubleValue
+                } else if let text = rawMinutes as? String {
+                    minutes = Double(text.trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    minutes = nil
+                }
+                guard let value = minutes, value.isFinite, value >= 0,
+                      value <= maxAlarmMinutes, value.rounded(.towardZero) == value else {
+                    throw BridgeFailure(
+                        errorCode: "INVALID_INPUT",
+                        message: "minutes_before must be a whole number from 0 through 525600.",
+                        suggestion: nil
+                    )
+                }
+                return EKAlarm(relativeOffset: -value * 60)
+            }
+            if let rawDate = entry["absolute_iso"] as? String, !rawDate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return EKAlarm(absoluteDate: try parseDate(rawDate.trimmingCharacters(in: .whitespacesAndNewlines)))
+            }
+            throw BridgeFailure(errorCode: "INVALID_INPUT", message: "Each alarm requires minutes_before or a non-empty absolute_iso string.", suggestion: nil)
+        }
+    }
+
+    static func safeAlarmOffsetMinutes(_ seconds: Double) -> Int? {
+        let minutes = seconds / 60
+        guard minutes.isFinite else { return nil }
+        return Int(exactly: minutes.rounded(.towardZero))
     }
 
     static func reminderListRecord(_ calendar: EKCalendar) -> ReminderListRecord {
@@ -684,6 +1084,7 @@ struct ApplePIMBridge {
     static func eventRecord(_ event: EKEvent) -> EventRecord {
         let recurrence = event.recurrenceRules?.first.map(recurrenceInfo)
         let attendeeList = event.attendees?.map(attendeeInfo)
+        let alarmList = (event.alarms ?? []).map(alarmInfo)
         return EventRecord(
             event_id: eventID(event),
             title: event.title,
@@ -695,8 +1096,32 @@ struct ApplePIMBridge {
             location: emptyToNil(event.location),
             notes: emptyToNil(event.notes),
             recurrence_rule: recurrence,
-            attendees: attendeeList
+            recurring: isInSeries(event),
+            attendees: attendeeList,
+            alarms: alarmList
         )
+    }
+
+    static func alarmInfo(_ alarm: EKAlarm) -> AlarmInfo {
+        if let absoluteDate = alarm.absoluteDate {
+            return AlarmInfo(type: "absolute", offset_minutes: nil, absolute: isoString(absoluteDate), proximity: nil, location_title: nil)
+        }
+        if alarm.proximity != .none || alarm.structuredLocation != nil {
+            let proximityStr: String
+            switch alarm.proximity {
+            case .enter: proximityStr = "enter"
+            case .leave: proximityStr = "leave"
+            @unknown default: proximityStr = "none"
+            }
+            return AlarmInfo(
+                type: "location",
+                offset_minutes: safeAlarmOffsetMinutes(alarm.relativeOffset),
+                absolute: nil,
+                proximity: proximityStr,
+                location_title: alarm.structuredLocation?.title
+            )
+        }
+        return AlarmInfo(type: "relative", offset_minutes: safeAlarmOffsetMinutes(alarm.relativeOffset), absolute: nil, proximity: nil, location_title: nil)
     }
 
     static func recurrenceInfo(_ rule: EKRecurrenceRule) -> RecurrenceInfo {
@@ -854,6 +1279,58 @@ struct ApplePIMBridge {
         }
     }
 
+    static func remindersAccessStatus() -> AccessStatusPayload {
+        let status = EKEventStore.authorizationStatus(for: .reminder)
+        let granted = status == .authorized || status == .fullAccess
+        let label: String
+        switch status {
+        case .authorized: label = "authorized"
+        case .fullAccess: label = "full_access"
+        case .writeOnly: label = "write_only"
+        case .notDetermined: label = "not_determined"
+        case .restricted: label = "restricted"
+        case .denied: label = "denied"
+        @unknown default: label = "unknown"
+        }
+        return AccessStatusPayload(
+            domain: "reminders",
+            status: label,
+            can_read_events: granted,
+            can_write_events: granted,
+            message: granted ? nil : (status == .notDetermined
+                ? "Reminders access has not been granted yet."
+                : "macOS has not granted Reminders access to \(responsibleAppName())."),
+            suggestion: granted ? nil : (status == .notDetermined
+                ? "Run a Reminders tool and choose Allow in the macOS prompt for '\(responsibleAppName())'."
+                : privacyGuidance(pane: "Reminders", tccService: "Reminders"))
+        )
+    }
+
+    static func privacyPane(_ entityType: EKEntityType) -> (pane: String, service: String) {
+        entityType == .reminder ? ("Reminders", "Reminders") : ("Calendars", "Calendar")
+    }
+
+    /// Hands the command to a self-responsible copy of the helper when the
+    /// launching app has no grant. Never returns when the relaunch happens.
+    static func relaunchIfAccessMissing(_ entityType: EKEntityType) {
+        let status = EKEventStore.authorizationStatus(for: entityType)
+        if status == .notDetermined || status == .denied {
+            relaunchAsSelfResponsible()
+        }
+    }
+
+    static func deniedFailure(_ entityType: EKEntityType, prompted: Bool = true) -> BridgeFailure {
+        let (pane, service) = privacyPane(entityType)
+        let client = responsibleAppName()
+        return BridgeFailure(
+            errorCode: "PERMISSION_DENIED",
+            message: prompted
+                ? "macOS denied \(entityName(entityType)) access to '\(client)'."
+                : "macOS refused to show a \(entityName(entityType)) permission prompt for '\(client)'.",
+            suggestion: privacyGuidance(pane: pane, tccService: service)
+        )
+    }
+
     static func ensureAccess(store: EKEventStore, entityType: EKEntityType) throws {
         let status = EKEventStore.authorizationStatus(for: entityType)
         switch status {
@@ -863,13 +1340,17 @@ struct ApplePIMBridge {
             return
         case .writeOnly:
             return
-        case .restricted, .denied:
+        case .restricted:
             throw BridgeFailure(
                 errorCode: "PERMISSION_DENIED",
-                message: "macOS denied access to \(entityName(entityType)).",
-                suggestion: "Allow access in System Settings and retry."
+                message: "macOS restricts \(entityName(entityType)) access on this Mac.",
+                suggestion: "A configuration profile or Screen Time setting blocks \(entityName(entityType)) access. Ask the Mac's administrator to allow it."
             )
+        case .denied:
+            relaunchIfAccessMissing(entityType)
+            throw deniedFailure(entityType)
         case .notDetermined:
+            relaunchIfAccessMissing(entityType)
             try requestAccess(store: store, entityType: entityType)
         @unknown default:
             throw BridgeFailure(
@@ -919,7 +1400,7 @@ struct ApplePIMBridge {
             throw BridgeFailure(
                 errorCode: "PERMISSION_TIMEOUT",
                 message: "Timed out while requesting access to \(entityName(entityType)).",
-                suggestion: "Retry and accept the macOS permission prompt."
+                suggestion: "Retry and choose Allow in the macOS prompt for '\(responsibleAppName())'."
             )
         }
         if let capturedError {
@@ -930,11 +1411,8 @@ struct ApplePIMBridge {
             )
         }
         if !granted {
-            throw BridgeFailure(
-                errorCode: "PERMISSION_DENIED",
-                message: "macOS denied access to \(entityName(entityType)).",
-                suggestion: "Allow access in System Settings and retry."
-            )
+            // Still undetermined after a refused request means macOS never showed a prompt.
+            throw deniedFailure(entityType, prompted: EKEventStore.authorizationStatus(for: entityType) != .notDetermined)
         }
     }
 
@@ -1185,27 +1663,25 @@ struct ApplePIMBridge {
         return ReminderListMutationPayload(list_id: calendar.calendarIdentifier, title: calendar.title, created: true)
     }
 
+    static func validateReminderListDeletion(entityTypes: EKEntityMask, allowsModifications: Bool) throws {
+        // Event and reminder calendars share identifiers. A mixed calendar
+        // must never be deleted through the Reminders list tool either.
+        guard entityTypes.contains(.reminder), !entityTypes.contains(.event) else {
+            throw BridgeFailure(errorCode: "LIST_NOT_FOUND", message: "The target is not an exclusive reminder list.", suggestion: "List reminder lists first to discover valid ids.")
+        }
+        guard allowsModifications else {
+            throw BridgeFailure(errorCode: "LIST_READ_ONLY", message: "The reminder list does not allow modifications.", suggestion: "Choose a writable reminder list.")
+        }
+    }
+
     static func deleteReminderList(store: EKEventStore, listID: String) throws -> BooleanMutationPayload {
         guard let calendar = store.calendar(withIdentifier: listID) else {
             return BooleanMutationPayload(deleted: false, object_id: listID)
         }
-        // Calendar identifiers are shared between event calendars and reminder
-        // lists: never remove an event calendar (and its events) from here,
-        // including a mixed calendar that holds both events and reminders.
-        guard calendar.allowedEntityTypes.contains(.reminder), !calendar.allowedEntityTypes.contains(.event) else {
-            throw BridgeFailure(
-                errorCode: "LIST_NOT_FOUND",
-                message: "No reminder list matched '\(listID)'.",
-                suggestion: "List reminder lists first to discover valid ids."
-            )
-        }
-        guard calendar.allowsContentModifications else {
-            throw BridgeFailure(
-                errorCode: "LIST_READ_ONLY",
-                message: "Reminder list '\(calendar.title)' does not allow modifications.",
-                suggestion: "Choose a reminder list that allows modifications."
-            )
-        }
+        try validateReminderListDeletion(
+            entityTypes: calendar.allowedEntityTypes,
+            allowsModifications: calendar.allowsContentModifications
+        )
         try store.removeCalendar(calendar, commit: true)
         return BooleanMutationPayload(deleted: true, object_id: listID)
     }

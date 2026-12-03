@@ -9,7 +9,7 @@ async def notes_delete_note(
     client: MCPToolCaller,
     note_id: str
 ) -> Any:
-    """Notes Delete Note
+    """Delete Note
 
     Delete a note by note_id.
 

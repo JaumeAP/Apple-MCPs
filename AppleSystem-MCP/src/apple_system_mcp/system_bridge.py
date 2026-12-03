@@ -10,12 +10,21 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, TypedDict
 
-from apple_system_mcp.config import load_settings
+from apple_mcp_common.safety import how_to_set
+from apple_system_mcp.config import GUI_ALLOWED_APPS_ENV_VAR, GUI_ALLOWED_APPS_TITLE, load_settings
 from apple_system_mcp.models import AppRecord, BatteryStatus
 
 HELPER_COMPILE_TIMEOUT_SECONDS = 300
+
+
+class SettingMutation(TypedDict):
+    """Result of a settings write; validated into models.SettingMutationResponse."""
+
+    requested_value: bool | str
+    observed_value: bool | str | None
+    restarted_processes: list[str]
 
 
 @dataclass(frozen=True)
@@ -26,6 +35,38 @@ class SystemBridgeError(Exception):
 
 
 class SystemBridge:
+    # Terminals, script editors and automation apps (IDEs with an integrated terminal,
+    # launchers that run commands). GUI input to them is refused even when they are
+    # allow-listed, because typed text there can run code.
+    _REFUSED_APP_NAMES: ClassVar[frozenset[str]] = frozenset(
+        {
+            "terminal", "iterm2", "iterm", "warp", "ghostty", "kitty", "alacritty", "wezterm",
+            "hyper", "rio", "tabby", "wave",
+            "script editor", "script debugger", "automator", "shortcuts", "keyboard maestro",
+            "hammerspoon", "raycast", "alfred", "alfred 5",
+            "visual studio code", "visual studio code - insiders", "code", "vscodium", "cursor",
+            "windsurf", "xcode", "zed", "zed preview", "nova", "bbedit", "sublime text",
+            "intellij idea", "intellij idea ce", "pycharm", "pycharm ce", "webstorm", "goland",
+            "clion", "rider", "phpstorm", "rubymine", "datagrip", "rustrover", "fleet", "android studio",
+        }
+    )
+    _REFUSED_BUNDLE_IDS: ClassVar[frozenset[str]] = frozenset(
+        {
+            "com.apple.terminal", "net.kovidgoyal.kitty", "org.alacritty", "io.alacritty",
+            "com.github.wez.wezterm", "com.apple.scripteditor2", "com.apple.shortcuts",
+            "com.todesktop.230313mzl4w4u92", "co.zeit.hyper", "com.raphaelamorim.rio", "org.tabby",
+            "com.tabby", "dev.commandline.waveterm", "com.raycast.macos", "org.hammerspoon.hammerspoon",
+            "com.barebones.bbedit", "com.panic.nova", "com.google.android.studio",
+        }
+    )
+    # Bundle id prefixes that cover every edition of a product family
+    # (JetBrains IDEs, VS Code Insiders, Warp channels, Automator applets, ...).
+    _REFUSED_BUNDLE_PREFIXES: ClassVar[tuple[str, ...]] = (
+        "com.googlecode.iterm2", "dev.warp.", "com.mitchellh.ghostty", "com.microsoft.vscode",
+        "com.vscodium", "com.exafunction.windsurf", "dev.zed.", "com.jetbrains.", "com.sublimetext.",
+        "com.apple.dt.xcode", "com.apple.automator", "com.latenightsw.scriptdebugger",
+        "com.stairways.keyboardmaestro", "com.runningwithcrayons.alfred",
+    )
     _SPECIAL_KEY_CODES: ClassVar[dict[str, int]] = {
         "return": 36,
         "enter": 76,
@@ -40,57 +81,6 @@ class SystemBridge:
         "down": 125,
         "up": 126,
     }
-    # Terminals and apps that run typed code (script editors, IDEs with an integrated
-    # terminal). GUI input to them is refused even when they are allow-listed.
-    _TERMINAL_APP_NAMES: ClassVar[frozenset[str]] = frozenset(
-        {
-            "terminal",
-            "iterm2",
-            "iterm",
-            "warp",
-            "ghostty",
-            "kitty",
-            "alacritty",
-            "wezterm",
-            "script editor",
-            "automator",
-            "shortcuts",
-            "visual studio code",
-            "code",
-            "cursor",
-            "xcode",
-            "hyper",
-            "rio",
-            "tabby",
-            "zed",
-        }
-    )
-    _TERMINAL_BUNDLE_IDS: ClassVar[frozenset[str]] = frozenset(
-        {
-            "com.apple.terminal",
-            "com.googlecode.iterm2",
-            "dev.warp.warp-stable",
-            "dev.warp.warp",
-            "com.mitchellh.ghostty",
-            "net.kovidgoyal.kitty",
-            "org.alacritty",
-            "io.alacritty",
-            "com.github.wez.wezterm",
-            "com.apple.scripteditor2",
-            "com.apple.automator",
-            "com.apple.shortcuts",
-            "com.microsoft.vscode",
-            "com.microsoft.vscodeinsiders",
-            "com.vscodium",
-            "com.todesktop.230313mzl4w4u92",
-            "com.apple.dt.xcode",
-            "co.zeit.hyper",
-            "com.raphaelamorim.rio",
-            "org.tabby",
-            "com.tabby",
-            "dev.zed.zed",
-        }
-    )
     _BUNDLE_ID_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
     _PREFERENCE_DOMAIN_PATTERN: ClassVar[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+)+|[A-Za-z][A-Za-z0-9_-]*")
     # Brings the application whose bundle identifier is `targetBundle` to the front and
@@ -110,6 +100,8 @@ class SystemBridge:
         "end repeat",
         "end tell",
         'if frontBundle is not targetBundle then error "GUI_TARGET_NOT_FRONTMOST"',
+        # Give the newly activated app a moment so the first keystrokes are not lost.
+        "delay 0.1",
     ]
 
     def __init__(self, apps_helper_source: Path | None = None, apps_helper_binary: Path | None = None) -> None:
@@ -301,6 +293,23 @@ class SystemBridge:
             payload = self._run_apps_helper("frontmost")
         return self._app_record(payload)
 
+    @classmethod
+    def _is_refused_target(cls, name: str | None, bundle_id: str | None) -> bool:
+        normalized_name = (name or "").strip().lower().removesuffix(".app")
+        normalized_bundle = (bundle_id or "").strip().lower()
+        if normalized_name in cls._REFUSED_APP_NAMES or normalized_bundle in cls._REFUSED_BUNDLE_IDS:
+            return True
+        return bool(normalized_bundle) and normalized_bundle.startswith(cls._REFUSED_BUNDLE_PREFIXES)
+
+    @staticmethod
+    def _refused_target_error(target: str) -> SystemBridgeError:
+        return SystemBridgeError(
+            "TERMINAL_TARGET_REFUSED",
+            f"GUI input to '{target}' is refused. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+            "Use a native tool for this task, or target a different application. Adding this app to "
+            f"{GUI_ALLOWED_APPS_ENV_VAR} does not change this.",
+        )
+
     def _gui_input_target(self, application: str | None = None, bundle_id: str | None = None) -> AppRecord:
         """Resolve the target of a GUI input action: a named, allow-listed, non-terminal application.
 
@@ -314,19 +323,44 @@ class SystemBridge:
                 "application or bundle_id is required for GUI input actions.",
                 "Name the target application; GUI input is never sent to the frontmost app implicitly.",
             )
-        requested_name = (application or "").strip().lower().removesuffix(".app")
-        if requested_name in self._TERMINAL_APP_NAMES or (bundle_id or "").strip().lower() in self._TERMINAL_BUNDLE_IDS:
-            raise SystemBridgeError("TERMINAL_TARGET_REFUSED", "GUI input to terminal applications is refused.", "Target a non-terminal application.")
-        target_app = self._target_application(application=application, bundle_id=bundle_id)
-        if target_app.name.strip().lower() in self._TERMINAL_APP_NAMES or (target_app.bundle_id or "").lower() in self._TERMINAL_BUNDLE_IDS:
-            raise SystemBridgeError("TERMINAL_TARGET_REFUSED", "GUI input to terminal applications is refused.", "Target a non-terminal application.")
-        if not target_app.bundle_id or target_app.bundle_id.lower() not in load_settings().gui_allowed_apps:
-            raise SystemBridgeError(
-                "GUI_TARGET_NOT_ALLOWED",
-                f"GUI input to '{target_app.name}' ({target_app.bundle_id or 'no bundle id'}) is not allowed.",
-                "Add the application's bundle id to APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated) and restart the server.",
-            )
+        if self._is_refused_target(application, bundle_id):
+            raise self._refused_target_error((application or bundle_id or "").strip())
+        allowed = load_settings().gui_allowed_apps
+        # A named bundle id is checked before System Events is asked about it, so an
+        # app that is not allow-listed gets this error even when it isn't running.
+        if bundle_id and bundle_id.strip().lower() not in allowed:
+            raise self._not_allowed_error(bundle_id.strip(), bundle_id.strip())
+        try:
+            target_app = self._target_application(application=application, bundle_id=bundle_id)
+        except SystemBridgeError as error:
+            # System Events reports a missing process as -1719 (invalid index) or -1728.
+            if any(marker in error.message for marker in ("(-1719)", "(-1728)", "get application process")):
+                target = (bundle_id or application or "").strip()
+                raise SystemBridgeError(
+                    "APP_NOT_RUNNING",
+                    f"'{target}' is not running, so GUI input cannot reach it.",
+                    "Open the app first (for example with system_open_application), bring the right window to the front, then retry.",
+                ) from error
+            raise
+        # Checked again on the resolved identity: an alias such as "Shell" resolves to Terminal.
+        if self._is_refused_target(target_app.name, target_app.bundle_id):
+            raise self._refused_target_error(f"{target_app.name} ({target_app.bundle_id or 'no bundle id'})")
+        if not target_app.bundle_id or target_app.bundle_id.lower() not in allowed:
+            raise self._not_allowed_error(target_app.name, target_app.bundle_id)
         return target_app
+
+    @staticmethod
+    def _not_allowed_error(name: str, bundle_id: str | None) -> SystemBridgeError:
+        bundle_value = bundle_id or "<bundle id>"
+        return SystemBridgeError(
+            "GUI_TARGET_NOT_ALLOWED",
+            f"GUI input to '{name}' ({bundle_id or 'no bundle id'}) is not allowed because its bundle id "
+            "is not in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS.",
+            "GUI input is off unless the user allow-lists the app. Ask the user before enabling it. "
+            f"To allow it, {how_to_set(GUI_ALLOWED_APPS_ENV_VAR, bundle_value, GUI_ALLOWED_APPS_TITLE)}. "
+            "The value is a comma-separated list of bundle ids, for example com.apple.TextEdit,com.apple.Safari; "
+            "keep any ids already listed.",
+        )
 
     def battery(self) -> BatteryStatus:
         raw = self._run("pmset", "-g", "batt")
@@ -483,7 +517,7 @@ class SystemBridge:
             "finder": self.finder_settings(),
         }
 
-    def set_appearance_mode(self, mode: str) -> dict[str, object]:
+    def set_appearance_mode(self, mode: str) -> SettingMutation:
         normalized_mode = mode.strip().lower()
         if normalized_mode not in {"light", "dark"}:
             raise SystemBridgeError("INVALID_INPUT", "Appearance mode must be 'light' or 'dark'.", "Use light or dark.")
@@ -500,55 +534,55 @@ class SystemBridge:
                 "end run",
             ]
         )
-        observed_mode = self.appearance_settings()["mode"]
+        observed_mode = str(self.appearance_settings()["mode"])
         return {"requested_value": normalized_mode, "observed_value": observed_mode, "restarted_processes": []}
 
-    def set_show_all_extensions(self, enabled: bool) -> dict[str, object]:
+    def set_show_all_extensions(self, enabled: bool) -> SettingMutation:
         self._write_defaults("NSGlobalDomain", "AppleShowAllExtensions", "-bool", "true" if enabled else "false")
         observed_value = self.appearance_settings()["show_all_extensions"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": []}
 
-    def set_show_hidden_files(self, enabled: bool) -> dict[str, object]:
+    def set_show_hidden_files(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.finder", "AppleShowAllFiles", "-bool", "true" if enabled else "false")
         self._restart_process("Finder")
         observed_value = self.finder_settings()["show_hidden_files"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": ["Finder"]}
 
-    def set_finder_path_bar(self, enabled: bool) -> dict[str, object]:
+    def set_finder_path_bar(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.finder", "ShowPathbar", "-bool", "true" if enabled else "false")
         self._restart_process("Finder")
         observed_value = self.finder_settings()["show_path_bar"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": ["Finder"]}
 
-    def set_finder_status_bar(self, enabled: bool) -> dict[str, object]:
+    def set_finder_status_bar(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.finder", "ShowStatusBar", "-bool", "true" if enabled else "false")
         self._restart_process("Finder")
         observed_value = self.finder_settings()["show_status_bar"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": ["Finder"]}
 
-    def set_dock_autohide(self, enabled: bool) -> dict[str, object]:
+    def set_dock_autohide(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.dock", "autohide", "-bool", "true" if enabled else "false")
         self._restart_process("Dock")
         observed_value = self.dock_settings()["autohide"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": ["Dock"]}
 
-    def set_dock_show_recents(self, enabled: bool) -> dict[str, object]:
+    def set_dock_show_recents(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.dock", "show-recents", "-bool", "true" if enabled else "false")
         self._restart_process("Dock")
         observed_value = self.dock_settings()["show_recents"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": ["Dock"]}
 
-    def set_reduce_motion(self, enabled: bool) -> dict[str, object]:
+    def set_reduce_motion(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.universalaccess", "reduceMotion", "-bool", "true" if enabled else "false")
         observed_value = self.accessibility_settings()["reduce_motion"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": []}
 
-    def set_increase_contrast(self, enabled: bool) -> dict[str, object]:
+    def set_increase_contrast(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.universalaccess", "increaseContrast", "-bool", "true" if enabled else "false")
         observed_value = self.accessibility_settings()["increase_contrast"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": []}
 
-    def set_reduce_transparency(self, enabled: bool) -> dict[str, object]:
+    def set_reduce_transparency(self, enabled: bool) -> SettingMutation:
         self._write_defaults("com.apple.universalaccess", "reduceTransparency", "-bool", "true" if enabled else "false")
         observed_value = self.accessibility_settings()["reduce_transparency"]
         return {"requested_value": enabled, "observed_value": bool(observed_value), "restarted_processes": []}
@@ -805,9 +839,7 @@ class SystemBridge:
 
     def read_preference_domain(self, domain: str, current_host: bool = False) -> dict[str, object]:
         normalized_domain = domain.strip()
-        if not normalized_domain:
-            raise SystemBridgeError("INVALID_INPUT", "Preference domain must not be empty.", "Provide a valid macOS defaults domain.")
-        if normalized_domain == "-g":
+        if normalized_domain in {"-g", "-globalDomain"}:
             normalized_domain = "NSGlobalDomain"
         # `defaults export` also accepts a file path or an option, so only plain
         # reverse-DNS domains or single identifiers such as loginwindow (no '/', '~',
@@ -859,7 +891,7 @@ class SystemBridge:
                 f"Preference domain '{normalized_domain}' did not export as a dictionary.",
                 "Retry the request or inspect the domain manually.",
             )
-        return self._json_safe(payload)
+        return {str(key): self._json_safe(item) for key, item in payload.items()}
 
     def _json_safe(self, value: object) -> object:
         if isinstance(value, dict):

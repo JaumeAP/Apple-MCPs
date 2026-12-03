@@ -9,7 +9,7 @@ async def system_set_reduce_transparency(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Reduce Transparency
+    """Set Reduce Transparency
 
     Enable or disable macOS reduce transparency accessibility mode.
 

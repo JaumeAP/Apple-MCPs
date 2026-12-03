@@ -11,7 +11,7 @@ async def files_search_files(
     base_path: str | None = None,
     limit: int | None = None
 ) -> Any:
-    """Files Search Files
+    """Search Files
 
     Search file and folder names inside the allowed roots.
 

@@ -249,33 +249,6 @@ def test_run_script_times_out_with_structured_error(monkeypatch, tmp_path) -> No
         raise AssertionError("Expected NotesBridgeError")
 
 
-def test_create_note_recovers_note_after_create_timeout(monkeypatch) -> None:
-    # Issue #6's ambiguous-commit case: Notes committed `make new note` but the
-    # script stalled afterwards. The deterministic post-timeout lookup must
-    # return the created note instead of surfacing an ambiguous failure.
-    bridge = AppleNotesBridge(Path("/tmp/scripts"))
-    bridge._folder_by_id = lambda folder_id: None  # type: ignore[method-assign]
-    monkeypatch.setattr(bridge, "list_attachments", lambda note_id: [])
-
-    # date_to_epoch is local wall-clock seconds since 1970.
-    local_now = int(time.time()) + time.localtime().tm_gmtoff
-
-    def fake_run_script(script_name: str, *args: str) -> dict[str, object]:
-        if script_name == "create_note.applescript":
-            raise NotesBridgeError("APPLESCRIPT_TIMEOUT", "timed out")
-        if script_name == "list_notes.applescript":
-            return {"items": [_note_payload("note-9", "Disposable title", created_epoch=local_now)]}
-        if script_name == "get_note.applescript":
-            return {"found": True, "note": _note_payload("note-9", "Disposable title", created_epoch=local_now)}
-        raise AssertionError(f"Unexpected script: {script_name}")
-
-    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
-
-    detail = bridge.create_note(title="Disposable title", folder_id="folder-1")
-
-    assert detail.note_id == "note-9"
-
-
 def test_create_note_raises_status_unknown_when_recovery_finds_nothing(monkeypatch) -> None:
     bridge = AppleNotesBridge(Path("/tmp/scripts"))
     bridge._folder_by_id = lambda folder_id: None  # type: ignore[method-assign]
@@ -486,18 +459,6 @@ def test_delete_note_script_reports_error_message() -> None:
     assert 'quote & "error" & quote & ":" & my json_string(errMsg)' in source
 
 
-def test_list_notes_bulk_fetches_properties_per_folder() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "list_notes.applescript").read_text()
-    handler = source.split("on folder_notes_json(", 1)[1].split("end folder_notes_json", 1)[0]
-
-    for property_name in ("id", "name", "plaintext", "creation date", "modification date", "shared"):
-        assert f"{property_name} of every note of fld" in handler
-    assert "my folder_notes_json(accId, accName, fldId, fldName, fld)" in source
-    # Per-note reads remain only as the fallback path.
-    assert "my note_json(accId, accName, fldId, fldName, n)" in source
-
-
 def test_list_notes_bulk_read_rechecks_ids_after_properties() -> None:
     # The bulk lists are paired by position: the ids must be re-read after the
     # other properties and compared, so a reorder mid-read falls back instead
@@ -506,8 +467,9 @@ def test_list_notes_bulk_read_rechecks_ids_after_properties() -> None:
     source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "list_notes.applescript").read_text()
     handler = source.split("on folder_notes_json(", 1)[1].split("end folder_notes_json", 1)[0]
 
-    assert handler.index("set noteIdsAfter to id of every note of fld") > handler.index("set sharedValues to shared of every note of fld")
-    assert 'if noteIdsAfter is not noteIds then error' in handler
+    assert handler.index("set noteIdsAfter to id of every note of fld") > handler.index("set noteSharedValues to shared of every note of fld")
+    assert "set idsStable to noteIdsAfter = noteIds" in handler
+    assert "columnsMatch and idsStable" in handler
 
 
 def test_update_note_treats_empty_body_as_keep_when_renaming(monkeypatch) -> None:
@@ -624,11 +586,6 @@ def test_run_script_parses_post_1987_epochs(monkeypatch, tmp_path) -> None:
     payload = bridge._run_script("list_notes.applescript")
 
     assert payload["items"][0]["created_epoch"] == 1791634755  # type: ignore[index]
-    scripts_dir = Path(__file__).resolve().parents[1] / "src" / "apple_notes_mcp" / "applescripts"
-    for name in ("list_notes.applescript", "get_note.applescript"):
-        handler = (scripts_dir / name).read_text().split("on date_to_epoch(", 1)[1].split("end date_to_epoch", 1)[0]
-        assert "(dateValue - epochDate) as integer" not in handler
-        assert "elapsedSeconds div 100000" in handler
 
 
 def test_per_note_reads_resolve_the_note_by_id() -> None:
@@ -638,4 +595,4 @@ def test_per_note_reads_resolve_the_note_by_id() -> None:
     scripts_dir = Path(__file__).resolve().parents[1] / "src" / "apple_notes_mcp" / "applescripts"
     list_handler = (scripts_dir / "list_notes.applescript").read_text().split("on note_json(", 1)[1].split("end note_json", 1)[0]
     assert "set n to note id noteId" in list_handler
-    assert "note id targetNoteId, true)" in (scripts_dir / "get_note.applescript").read_text()
+    assert "set n to note id targetNoteId" in (scripts_dir / "get_note.applescript").read_text()

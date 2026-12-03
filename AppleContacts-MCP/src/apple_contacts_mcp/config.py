@@ -15,28 +15,22 @@ class Settings:
     safety_mode: SafetyMode
     log_level: str
     helper_source: Path
-    helper_binary: Path
+    helper_build_dir: Path
 
 
 @lru_cache(maxsize=1)
 def load_settings() -> Settings:
     package_dir = Path(__file__).resolve().parent
-    helper_build_dir = Path(
-        os.environ.get(
-            "APPLE_CONTACTS_MCP_HELPER_BUILD_DIR",
-            str(Path.home() / ".apple-mcps" / "build"),
-        )
-    ).expanduser()
-    raw_safety_mode = os.environ.get("APPLE_CONTACTS_MCP_SAFETY_MODE", "safe_manage").strip().lower() or "safe_manage"
+    raw_safety_mode = os.environ.get("APPLE_CONTACTS_MCP_SAFETY_MODE", "safe_manage").strip().lower()
     if raw_safety_mode not in VALID_SAFETY_MODES:
         # Fail closed: a typo must never grant write access.
         raw_safety_mode = "safe_readonly"
 
     return Settings(
         server_name="Apple Contacts",
-        version="1.0.5",
+        version="1.1.9",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         log_level=os.environ.get("APPLE_CONTACTS_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         helper_source=package_dir / "contacts_bridge.swift",
-        helper_binary=helper_build_dir / "apple-contacts-bridge",
+        helper_build_dir=Path(os.environ.get("APPLE_CONTACTS_MCP_HELPER_BUILD_DIR", str(Path.home() / ".apple-mcps" / "build"))).expanduser(),
     )

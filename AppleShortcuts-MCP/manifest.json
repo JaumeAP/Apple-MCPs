@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "apple-shortcuts",
   "display_name": "Apple Shortcuts",
-  "version": "1.0.5",
+  "version": "1.1.9",
   "description": "List, inspect, and run Apple Shortcuts on macOS.",
   "long_description": "Local MCP server for Apple Shortcuts on macOS. Uses the official shortcuts CLI to list shortcuts, inspect shortcut metadata, browse folders, and run shortcuts with structured inputs and outputs. Designed for agentic use with concise resources, prompts, and typed results.",
   "icon": "icon.png",
@@ -31,6 +31,22 @@
       "python": ">=3.11"
     }
   },
+  "user_config": {
+    "shortcuts_safety_mode": {
+      "type": "string",
+      "title": "Shortcuts safety mode",
+      "description": "Type exactly one of: safe_readonly, safe_manage, or full_access. safe_readonly: list and view shortcuts only. safe_manage: also run shortcuts. full_access: same as safe_manage. This bundle's default is safe_manage. Sets APPLE_SHORTCUTS_MCP_SAFETY_MODE.",
+      "required": false,
+      "default": "safe_manage"
+    },
+    "shortcuts_allowed_roots": {
+      "type": "string",
+      "title": "Folders Shortcuts may use",
+      "description": "Optional comma-separated folder paths for input files and run output; ~ means your home folder. Leave empty to use Desktop, Documents, Downloads and iCloud Drive. Sets APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS.",
+      "required": false,
+      "default": ""
+    }
+  },
   "server": {
     "type": "uv",
     "entry_point": "server.py",
@@ -43,7 +59,8 @@
         "server.py"
       ],
       "env": {
-        "APPLE_SHORTCUTS_MCP_SAFETY_MODE": "safe_manage"
+        "APPLE_SHORTCUTS_MCP_SAFETY_MODE": "${user_config.shortcuts_safety_mode}",
+        "APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS": "${user_config.shortcuts_allowed_roots}"
       }
     }
   },

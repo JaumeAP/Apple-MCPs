@@ -10,7 +10,7 @@ async def notes_rename_folder(
     folder_id: str,
     folder_name: str
 ) -> Any:
-    """Notes Rename Folder
+    """Rename Folder
 
     Rename an existing folder.
 

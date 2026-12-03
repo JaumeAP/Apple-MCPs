@@ -9,7 +9,7 @@ async def reminders_delete_reminder(
     client: MCPToolCaller,
     reminder_id: str
 ) -> Any:
-    """Reminders Delete Reminder
+    """Delete Reminder
 
     Delete a reminder by reminder_id.
 

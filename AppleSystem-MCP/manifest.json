@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "apple-system",
   "display_name": "Apple System",
-  "version": "1.0.5",
+  "version": "1.1.9",
   "description": "Read and manage macOS system settings and perform scoped desktop actions.",
   "long_description": "Local MCP server for macOS system context and control. Use it to inspect battery state, application state, system settings, clipboard, and notifications, and to apply bounded settings writes or GUI fallback actions with scoped safety controls.",
   "icon": "icon.png",
@@ -31,6 +31,22 @@
       "python": ">=3.11"
     }
   },
+  "user_config": {
+    "system_safety_mode": {
+      "type": "string",
+      "title": "System safety mode",
+      "description": "Type exactly one of: safe_readonly, safe_manage, or full_access. safe_readonly: read status and settings only. safe_manage: also set the clipboard, show notifications, open apps, change appearance, Finder, Dock, and accessibility settings, and list app menus. full_access: also drive app menus, keys, and clicks in apps listed under \"Apps that accept GUI input\". This bundle's default is safe_manage. Sets APPLE_SYSTEM_MCP_SAFETY_MODE.",
+      "required": false,
+      "default": "safe_manage"
+    },
+    "system_gui_allowed_apps": {
+      "type": "string",
+      "title": "Apps that accept GUI input",
+      "description": "Optional comma-separated bundle ids of apps the assistant may type into, press keys in, or click in, for example com.apple.TextEdit,com.apple.Safari. Leave empty to turn GUI input off. Terminals, script editors and automation apps are always refused. Sets APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS.",
+      "required": false,
+      "default": ""
+    }
+  },
   "server": {
     "type": "uv",
     "entry_point": "server.py",
@@ -43,7 +59,8 @@
         "server.py"
       ],
       "env": {
-        "APPLE_SYSTEM_MCP_SAFETY_MODE": "safe_manage"
+        "APPLE_SYSTEM_MCP_SAFETY_MODE": "${user_config.system_safety_mode}",
+        "APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS": "${user_config.system_gui_allowed_apps}"
       }
     }
   },

@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def notes_list_accounts(
     client: MCPToolCaller
 ) -> Any:
-    """Notes List Accounts
+    """List Accounts
 
     List Apple Notes accounts.
 

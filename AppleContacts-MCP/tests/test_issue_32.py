@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 
 from apple_contacts_mcp.contacts_bridge import AppleContactsBridge, ContactsBridgeError
+from apple_contacts_mcp.phone_matching import same_phone
 
 # These tests replace _run_script or the subprocess, so the helper is never compiled.
-HELPER = (Path("/tmp/contacts_bridge.swift"), Path("/tmp/apple-contacts-bridge"))
+HELPER = (Path("/tmp/scripts"),)
 
 
 @pytest.mark.parametrize("query", ["Nobody Here", "Studio54", "Person 123", "東京", "alice.example.com", "Studio54 ext5", "Person 123 ext5", "ext 5", "x5"])
@@ -76,7 +77,7 @@ def install_finished_process(monkeypatch, output: str) -> None:
         return FinishedProcess()
 
     monkeypatch.setattr("apple_contacts_mcp.contacts_bridge.subprocess.Popen", fake_popen)
-    monkeypatch.setattr(AppleContactsBridge, "_ensure_helper", lambda self: self.helper_binary)
+    monkeypatch.setattr(AppleContactsBridge, "_ensure_native_helper", lambda self: Path("/tmp/apple-contacts-bridge"))
 
 
 @pytest.mark.parametrize("control_code", range(32))
@@ -231,31 +232,29 @@ def test_phone_identity_preserves_extension_boundary_and_leading_zeroes() -> Non
 
 
 def test_same_phone_requires_a_country_calling_code_in_front() -> None:
-    bridge = AppleContactsBridge(*HELPER)
     # +44 and 0044 both match the national form with the same trailing digits.
-    assert bridge._same_phone("2079460958", "+44 2079460958")
-    assert bridge._same_phone("2079460958", "0044 2079460958")
-    assert bridge._same_phone("+44 2079460958", "0044 2079460958")
+    assert same_phone("2079460958", "+44 2079460958")
+    assert same_phone("2079460958", "0044 2079460958")
+    assert same_phone("+44 2079460958", "0044 2079460958")
     # An area code, or a prefix that is not a country calling code, is not the same number.
-    assert not bridge._same_phone("5551234", "+1 212 555 1234")
-    assert not bridge._same_phone("5551234", "415 555 1234")
-    assert not bridge._same_phone("5551234", "+1 415 555 1234")
-    assert not bridge._same_phone("5551234", "+000 555 1234")
-    assert not bridge._same_phone("5551234", "+99 555 1234")
+    assert not same_phone("5551234", "+1 212 555 1234")
+    assert not same_phone("5551234", "415 555 1234")
+    assert not same_phone("5551234", "+1 415 555 1234")
+    assert not same_phone("5551234", "+000 555 1234")
+    assert not same_phone("5551234", "+99 555 1234")
     # A real country calling code still matches, with its extension.
-    assert bridge._same_phone("555-1234 x5", "+1 555-1234 ext. 5")
-    assert not bridge._same_phone("555-1234 x5", "+1 555-1234 ext. 6")
+    assert same_phone("555-1234 x5", "+1 555-1234 ext. 5")
+    assert not same_phone("555-1234 x5", "+1 555-1234 ext. 6")
 
 
 def test_same_phone_accepts_one_trunk_zero_after_the_country_calling_code() -> None:
-    bridge = AppleContactsBridge(*HELPER)
-    assert bridge._same_phone("20 7946 0958", "+44 (0)20 7946 0958")
-    assert bridge._same_phone("20 7946 0958", "+44 20 7946 0958")
+    assert same_phone("20 7946 0958", "+44 (0)20 7946 0958")
+    assert same_phone("20 7946 0958", "+44 20 7946 0958")
     # A prefix that is not a country calling code stays rejected, trunk zero or not.
-    assert not bridge._same_phone("5551234", "+99 0 555 1234")
-    assert not bridge._same_phone("5551234", "+1 415 0 555 1234")
-    assert not bridge._same_phone("5551234", "+1 00 555 1234")
-    assert bridge._same_phone("555-1234 x5", "+1 555-1234 ext. 5")
+    assert not same_phone("5551234", "+99 0 555 1234")
+    assert not same_phone("5551234", "+1 415 0 555 1234")
+    assert not same_phone("5551234", "+1 00 555 1234")
+    assert same_phone("555-1234 x5", "+1 555-1234 ext. 5")
 
 
 # (query, stored, expected). Each pair is checked in both directions.
@@ -264,8 +263,11 @@ PHONE_MATRIX = [
     *[
         (n, s, True)
         for n in ("612 345 678", "912 345 678")
-        for s in ("+34 " + n, "0034 " + n, "34" + n.replace(" ", ""), n.replace(" ", ""))
+        for s in ("+34 " + n, "0034 " + n, n.replace(" ", ""))
     ],
+    # Two numbers written without + or 00 are national: "34..." is not a country code.
+    ("612 345 678", "34612345678", False),
+    ("912 345 678", "34912345678", False),
     # UK mobile, with and without the (0) trunk digit, and landline.
     ("07911 123456", "+44 7911 123456", True),
     ("07911 123456", "+44 (0)7911 123456", True),
@@ -294,6 +296,5 @@ PHONE_MATRIX = [
 
 @pytest.mark.parametrize(("query", "stored", "expected"), PHONE_MATRIX)
 def test_same_phone_matrix_both_directions(query: str, stored: str, expected: bool) -> None:
-    bridge = AppleContactsBridge(*HELPER)
-    assert bridge._same_phone(query, stored) is expected
-    assert bridge._same_phone(stored, query) is expected
+    assert same_phone(query, stored) is expected
+    assert same_phone(stored, query) is expected

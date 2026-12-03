@@ -10,7 +10,7 @@ async def contacts_search_contacts(
     query: str,
     limit: int | None = None
 ) -> Any:
-    """Contacts Search Contacts
+    """Search Contacts
 
     Search Apple Contacts by name, phone number, or email address.
 

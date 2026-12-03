@@ -4,7 +4,7 @@
 
 MCP server for Apple Messages on macOS.
 
-Provides access to message history, conversation search, and sending via Messages.app. Requires Full Disk Access for history and Automation access for sending.
+Provides access to message history, conversation search, and sending via Messages.app. Requires Automation access for sending, and Full Disk Access for history and reliable file sending.
 
 ## When to use
 
@@ -77,14 +77,16 @@ Running from a clone instead? Use `/path/to/Apple-MCPs/AppleMessages-MCP/start.s
 <summary>Claude Code example</summary>
 
 ```bash
-claude mcp add --transport stdio --scope project apple-messages -- uvx apple-messages-mcp
+claude mcp add --transport stdio --scope user apple-messages -- uvx apple-messages-mcp
 ```
+
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
 
 </details>
 
 ## Safety Modes
 
-`APPLE_MESSAGES_MCP_SAFETY_MODE` accepts `safe_readonly`, `safe_manage` and `full_access`. The default, when it is unset, is `safe_manage`. An unrecognized mode falls back to `safe_readonly`.
+`APPLE_MESSAGES_MCP_SAFETY_MODE` accepts `safe_readonly`, `safe_manage` and `full_access`. The default, when it is unset, is `safe_manage`. A blank or unrecognized mode falls back to `safe_readonly`.
 
 ## Transport
 
@@ -94,14 +96,16 @@ claude mcp add --transport stdio --scope project apple-messages -- uvx apple-mes
 
 `messages_send_attachment` only sends files that live under an allowed root. Symlinks are resolved before the check, so a link inside an allowed root that points elsewhere is rejected with `PATH_NOT_ALLOWED`.
 
-- Default roots: `~/Downloads`, `~/Desktop`, `~/Documents`
+- Default roots: `~/Downloads`, `~/Desktop`, `~/Documents` (see Prompting Notes for the other settings)
 - Override with `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS`, a list of directories separated by `:` (`os.pathsep`), for example `~/Downloads:~/Shared/Outbox`
 
 ## macOS Permissions
 
 - Automation access to Messages is required for send and reply
-- Full Disk Access is required for history, search, and attachment metadata from `~/Library/Messages/chat.db`
-- `messages_health` reports both permission surfaces separately, so agents can tell whether send, history, or both are blocked
+- Full Disk Access is required for history, search, and attachment metadata from `~/Library/Messages/chat.db`, and lets `messages_send_attachment` copy a file where Messages can read it
+- `messages_health` checks running state through `NSRunningApplication`, without sending Apple Events or requesting Automation access. Closed Messages reports `automation_access_status: "not_probed"`; running Messages reports `"unknown"`. Neither means permission was denied.
+- The existing `automation_access` and send-capability booleans are false when authorization is unverified. Explicit send tools still work when the user has authorized the operation. `automation_access_status` and `automation_access_error_code` distinguish skipped checks, unknown authorization, denial, and command failure. An explicit send or reply still checks authorization and may open Messages or show the macOS permission prompt.
+- Diagnostic subprocesses have a five-second timeout. Explicit automation has a 30-second timeout; check delivery before retrying a send that timed out.
 
 ## Launch Checklist
 
@@ -116,8 +120,10 @@ claude mcp add --transport stdio --scope project apple-messages -- uvx apple-mes
 - `tools/list` returns the full Messages tool surface. Context-constrained clients can use `search_tools` first, then `get_tool_info` for the Messages tool they need.
 - Resolve the recipient via Contacts before any send or reply when the user names a person.
 - Confirm the intended person if Contacts returns multiple matches.
-- Omit `service_name` on iMessage sends. Passing it can trigger AppleScript error `-1728`.
+- `messages_send_attachment` sends only files inside the allowed folders and returns `PATH_NOT_ALLOWED` for any other path. Set `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` to a comma-separated list of folders (`~` means your home folder), or "Folders Messages may send files from" in the Claude Desktop extension settings. `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` takes precedence when set. With neither, Messages uses Downloads, Desktop and Documents; it does not follow `APPLE_FILES_MCP_ALLOWED_ROOTS`.
+- `messages_send_attachment` sends a private copy from `~/Library/Messages/Attachments/apple-mcp`, because Messages can fail to read user folders. Messages keeps using that copy after the send, so copies aren't removed, and deleting one may break that file in the conversation. The tool waits up to 20 seconds for Messages to confirm the transfer and sends any text afterwards. It returns `ATTACHMENT_NOT_DELIVERED` if the file failed and `SEND_STATUS_UNKNOWN` if Messages hasn't confirmed it, so check the conversation before sending again. Without Full Disk Access the copy can't be made, and the file is sent directly.
+- `messages_send_message`, `messages_send_attachment` and `messages_reply_in_conversation` accept an optional `service_name` of `iMessage`, `SMS` or `RCS`. Without it, new messages go out as iMessage, and one-to-one replies use the service of the thread's latest message: SMS threads stay SMS, and RCS threads use RCS, falling back to SMS. The account is chosen as the first enabled Messages account of that service type. SMS and RCS go through the paired iPhone and need Text Message Forwarding turned on for this Mac. Without a matching account the tools return `SERVICE_UNAVAILABLE` instead of sending, so a reply in an SMS thread on a Mac without Text Message Forwarding fails until you retry with `service_name` `iMessage` or turn forwarding on. RCS needs macOS 15 or later; on older macOS, RCS threads fall back to SMS. Group replies always use the group's existing service, and a different `service_name` is rejected with `INVALID_INPUT`. The response's `service_name` reports the service actually used.
 
 ## Related
 
-- [Apple-Tools-MCP](../Apple-Tools-MCP/README.md)
+- [Apple-Tools-MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Tools-MCP/README.md)

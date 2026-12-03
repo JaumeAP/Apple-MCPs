@@ -17,7 +17,7 @@ async def reminders_create_reminder(
     parent_reminder_id: str | None = None,
     tags: list[Any] | None = None
 ) -> Any:
-    """Reminders Create Reminder
+    """Create Reminder
 
     Create a new reminder in a specific Apple Reminders list.
 

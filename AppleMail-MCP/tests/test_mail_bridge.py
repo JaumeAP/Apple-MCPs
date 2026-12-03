@@ -1,4 +1,27 @@
-from apple_mail_mcp.mail_bridge import AppleMailBridge, MailBridgeError, decode_message_id, encode_message_id
+from pathlib import Path
+from subprocess import TimeoutExpired
+
+import pytest
+
+from apple_mail_mcp import mail_bridge
+from apple_mail_mcp.config import Settings
+from apple_mail_mcp.mail_bridge import (
+    AppleMailBridge,
+    MailBridgeError,
+    MailScriptTimeoutError,
+    MailSendStatusUnknownError,
+    decode_message_id,
+    encode_message_id,
+)
+from apple_mail_mcp.models import SafetyProfile
+from apple_mail_mcp.tools import (
+    mail_compose_draft,
+    mail_forward_message,
+    mail_get_message,
+    mail_reply_latest_in_thread,
+    mail_reply_message,
+    mail_send_message,
+)
 
 
 def test_encode_and_decode_message_id_roundtrip() -> None:
@@ -45,25 +68,334 @@ def test_send_message_returns_resolved_from_account(monkeypatch) -> None:
     assert result.from_account == "iCloud Account"
 
 
-def test_run_osascript_times_out_with_bridge_error(monkeypatch) -> None:
-    from pathlib import Path
-    from subprocess import TimeoutExpired
+@pytest.mark.parametrize("method", ["reply_message", "forward_message"])
+def test_refused_send_is_reported_neither_sent_nor_draft(monkeypatch, method) -> None:
+    bridge = AppleMailBridge()
+    monkeypatch.setattr(bridge, "_run_script", lambda name, args: "false\x1fSubject\x1ffalse\x1f\x1ftrue\x1e")
+    extra = {"body": "x"} if method == "reply_message" else {"to": ["a@example.com"]}
 
-    from apple_mail_mcp import mail_bridge
+    result = getattr(bridge, method)(encode_message_id("iCloud", "INBOX", "1"), **extra)
 
-    seen: dict[str, object] = {}
+    assert (result.sent, result.draft, result.visible) == (False, False, None)
+
+
+def test_search_messages_reports_unknown_account(monkeypatch) -> None:
+    bridge = AppleMailBridge()
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        assert script_name == "search_messages.applescript"
+        assert args[-1] == "Nope"
+        raise MailBridgeError("search_messages.applescript: execution error: ACCOUNT_NOT_FOUND (-2700)")
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+
+    with pytest.raises(MailBridgeError) as excinfo:
+        bridge.search_messages("*", account="Nope")
+
+    assert str(excinfo.value).startswith("ACCOUNT_NOT_FOUND:")
+    assert "'Nope'" in str(excinfo.value)
+    assert "mail_list_mailboxes" in str(excinfo.value)
+
+
+def test_search_messages_without_account_searches_all_accounts(monkeypatch) -> None:
+    bridge = AppleMailBridge()
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        assert args[-1] == ""
+        return "Work\x1fInbox\x1f42\x1fHello\x1fa@example.com\x1fdate\x1ffalse\x1fHello\x1e"
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+
+    results = bridge.search_messages("*")
+
+    assert [(item.account, item.subject) for item in results] == [("Work", "Hello")]
+
+
+def test_forward_message_passes_send_flag_and_reports_draft(monkeypatch) -> None:
+    bridge = AppleMailBridge()
+    calls: list[list[str]] = []
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        calls.append(args)
+        sent = args[6]
+        return f"{sent}\x1fFwd: Hello\x1f\x1e"
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+    message_id = encode_message_id("iCloud", "INBOX", "42")
+
+    draft = bridge.forward_message(message_id, to=["x@example.com"], send=False)
+    sent = bridge.forward_message(message_id, to=["x@example.com"])
+
+    assert calls[0][6] == "false" and calls[1][6] == "true"
+    assert draft.sent is False and draft.draft is True
+    assert sent.sent is True and sent.draft is False
+
+
+@pytest.mark.parametrize("failure", (None, MailBridgeError("FORWARD_ATTACHMENT_FAILED")))
+def test_forward_message_removes_the_attachment_copies(monkeypatch, failure) -> None:
+    bridge = AppleMailBridge()
+    seen: list[Path] = []
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        attachment_dir = Path(args[7])
+        assert attachment_dir.is_dir()
+        (attachment_dir / "copy.pdf").write_text("private")
+        seen.append(attachment_dir)
+        if failure:
+            raise failure
+        return "true\x1fFwd: Hello\x1f\x1e"
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+    message_id = encode_message_id("iCloud", "INBOX", "42")
+
+    if failure:
+        with pytest.raises(MailBridgeError):
+            bridge.forward_message(message_id, to=["x@example.com"], body="FYI")
+    else:
+        bridge.forward_message(message_id, to=["x@example.com"], body="FYI")
+
+    assert seen and not seen[0].exists()
+
+
+def test_reply_message_passes_send_flag_and_reports_draft(monkeypatch) -> None:
+    bridge = AppleMailBridge()
+    calls: list[list[str]] = []
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        assert script_name == "reply_message.applescript"
+        calls.append(args)
+        return f"{args[6]}\x1fRe: Hello\x1ffalse\x1f\x1e"
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+    message_id = encode_message_id("iCloud", "INBOX", "42")
+
+    draft = bridge.reply_message(message_id, body="Hi", send=False)
+    sent = bridge.reply_message(message_id, body="Hi")
+
+    assert calls[0][6] == "false" and calls[1][6] == "true"
+    assert draft.sent is False and draft.draft is True
+    assert sent.sent is True and sent.draft is False
+
+
+@pytest.mark.parametrize(
+    ("script", "call", "position"),
+    [
+        ("reply_message.applescript", lambda bridge, **kwargs: bridge.reply_message(MESSAGE_ID, body="Hi", send=False, **kwargs), 7),
+        ("forward_message.applescript", lambda bridge, **kwargs: bridge.forward_message(MESSAGE_ID, to=["x@example.com"], send=False, **kwargs), 8),
+    ],
+)
+def test_draft_replies_and_forwards_pass_the_window_setting(monkeypatch, script, call, position) -> None:
+    # Issue #103: the scripts read this flag by position to decide whether the
+    # saved draft's window stays on screen.
+    bridge = AppleMailBridge()
+    calls: list[list[str]] = []
+
+    def fake_run_script(script_name: str, args: list[str]) -> str:
+        assert script_name == script
+        calls.append(args)
+        return "false\x1fRe: Hello\x1ffalse\x1f\x1e"
+
+    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
+
+    call(bridge)
+    call(bridge, visible=False)
+
+    assert [args[position] for args in calls] == ["true", "false"]
+    assert all(len(args) == position + 1 for args in calls)
+
+
+@pytest.mark.parametrize(
+    ("script", "call", "row", "expected"),
+    [
+        ("reply_message.applescript", lambda bridge: bridge.reply_message(MESSAGE_ID, body="Hi", send=False, visible=False), "false\x1fRe: Hello\x1ffalse\x1f\x1ffalse", False),
+        ("reply_message.applescript", lambda bridge: bridge.reply_message(MESSAGE_ID, body="Hi", send=False, visible=False), "false\x1fRe: Hello\x1ffalse\x1f\x1ftrue", True),
+        ("reply_message.applescript", lambda bridge: bridge.reply_message(MESSAGE_ID, body="Hi", send=False, visible=False), "false\x1fRe: Hello\x1ffalse\x1f", True),
+        ("reply_message.applescript", lambda bridge: bridge.reply_message(MESSAGE_ID, body="Hi", visible=False), "true\x1fRe: Hello\x1ffalse\x1f\x1ftrue", None),
+        ("forward_message.applescript", lambda bridge: bridge.forward_message(MESSAGE_ID, to=["x@example.com"], send=False, visible=False), "false\x1fFwd: Hello\x1fWork\x1ffalse", False),
+        ("forward_message.applescript", lambda bridge: bridge.forward_message(MESSAGE_ID, to=["x@example.com"], send=False, visible=False), "false\x1fFwd: Hello\x1f\x1ftrue", True),
+        ("forward_message.applescript", lambda bridge: bridge.forward_message(MESSAGE_ID, to=["x@example.com"], send=False, visible=False), "false\x1fFwd: Hello\x1f", True),
+        ("forward_message.applescript", lambda bridge: bridge.forward_message(MESSAGE_ID, to=["x@example.com"], visible=False), "true\x1fFwd: Hello\x1f\x1ftrue", None),
+    ],
+)
+def test_draft_window_state_comes_from_mail_not_from_the_request(monkeypatch, script, call, row, expected) -> None:
+    # A draft Mail failed to save or hide is still on screen, so `visible`
+    # follows the script's report. A missing field means a window, as before
+    # drafts could be hidden. A sent message has no draft window.
+    bridge = AppleMailBridge()
+    monkeypatch.setattr(bridge, "_run_script", lambda script_name, args: row + "\x1e")
+
+    assert call(bridge).visible is expected
+
+
+def test_run_osascript_times_out_with_actionable_error(monkeypatch) -> None:
+    bridge = AppleMailBridge(script_timeout=0.5)
 
     def fake_run(command, **kwargs):
-        seen.update(kwargs)
+        assert command[0] == "osascript"
+        assert kwargs["timeout"] == 0.5
         raise TimeoutExpired(command, kwargs["timeout"])
 
     monkeypatch.setattr(mail_bridge, "run", fake_run)
 
-    try:
-        AppleMailBridge()._run_osascript(Path("search_messages.applescript"), [])
-    except MailBridgeError as exc:
-        assert "timed out" in str(exc)
-        assert seen["timeout"] == mail_bridge.OSASCRIPT_TIMEOUT_SECONDS
-        return
+    with pytest.raises(MailBridgeError) as excinfo:
+        bridge._run_osascript(Path("/tmp/compose_draft.applescript"), [])
 
-    raise AssertionError("_run_osascript should turn a timeout into MailBridgeError")
+    message = str(excinfo.value)
+    assert "compose_draft.applescript" in message
+    assert "timed out after 0.5s" in message
+    assert "consent" in message
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [(None, 120), ("", 120), ("abc", 120), ("-3", 120), ("4", 120), ("5", 5), (" 12 ", 12)],
+)
+def test_script_timeout_env_parsing(monkeypatch, raw, expected) -> None:
+    if raw is None:
+        monkeypatch.delenv("APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS", raw)
+
+    assert AppleMailBridge().script_timeout == expected
+
+
+MESSAGE_ID = encode_message_id("Work", "INBOX", "42")
+GET_MESSAGE_ROW = "\x1f".join(
+    ["Work", "INBOX", "42", "Hello", "a@example.com", "", "", "date", "true", "Body", ""]
+) + "\x1e"
+
+
+def _bridge_timing_out_on(monkeypatch, *timing_out: str) -> AppleMailBridge:
+    """A real bridge whose osascript times out for the named scripts only."""
+    bridge = AppleMailBridge(script_timeout=7)
+
+    def fake_run(command, **kwargs):
+        script = Path(command[1]).name
+        if script in timing_out:
+            raise TimeoutExpired(command, kwargs["timeout"])
+        stdout = {"get_message.applescript": GET_MESSAGE_ROW}.get(script, "")
+        return mail_bridge.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr(mail_bridge, "run", fake_run)
+    return bridge
+
+
+FULL_ACCESS = Settings(safety_profile=SafetyProfile.FULL_ACCESS)
+
+SEND_PATHS = [
+    pytest.param(
+        "send_message.applescript",
+        lambda bridge: mail_send_message(["x@example.com"], subject="Hi", from_account="UTD", bridge=bridge, settings=FULL_ACCESS),
+        "'UTD' account's Sent mailbox",
+        id="send",
+    ),
+    pytest.param(
+        "reply_message.applescript",
+        lambda bridge: mail_reply_message(MESSAGE_ID, "Thanks", bridge=bridge, settings=FULL_ACCESS),
+        "'Work' account's Sent mailbox",
+        id="reply",
+    ),
+    pytest.param(
+        "reply_message.applescript",
+        lambda bridge: mail_reply_latest_in_thread(MESSAGE_ID, "Thanks", from_account="me@example.com", bridge=bridge, settings=FULL_ACCESS),
+        "'me@example.com' account's Sent mailbox",
+        id="reply-latest-in-thread",
+    ),
+    pytest.param(
+        "forward_message.applescript",
+        lambda bridge: mail_forward_message(MESSAGE_ID, ["x@example.com"], bridge=bridge, settings=FULL_ACCESS),
+        "'Work' account's Sent mailbox",
+        id="forward-send",
+    ),
+]
+
+
+@pytest.mark.parametrize(("script", "call", "where"), SEND_PATHS)
+def test_send_timeout_reports_unknown_status_not_failure(monkeypatch, script, call, where) -> None:
+    # Killing osascript does not cancel a send Mail already started, so a
+    # timeout must tell the agent to check Sent instead of inviting a retry.
+    result = call(_bridge_timing_out_on(monkeypatch, script))
+
+    assert result.ok is False
+    assert result.error_code == "SEND_STATUS_UNKNOWN"
+    assert "timed out after 7s" in result.message
+    assert where in result.suggestion
+    assert "Sent Messages" in result.suggestion
+    assert "Do not retry" in result.suggestion
+
+
+def test_send_timeout_without_from_account_names_the_sending_account(monkeypatch) -> None:
+    bridge = _bridge_timing_out_on(monkeypatch, "send_message.applescript")
+
+    with pytest.raises(MailSendStatusUnknownError) as excinfo:
+        bridge.send_message(["x@example.com"], None, None, "Hi", "Body", None)
+
+    assert "the sending account's Sent mailbox" in excinfo.value.suggestion
+    assert isinstance(excinfo.value.__cause__, MailScriptTimeoutError)
+
+
+NON_SEND_PATHS = [
+    pytest.param(
+        "compose_draft.applescript",
+        lambda bridge: mail_compose_draft(["x@example.com"], subject="Hi", bridge=bridge, settings=FULL_ACCESS),
+        "DRAFT_CREATE_FAILED",
+        id="draft",
+    ),
+    pytest.param(
+        "get_message.applescript",
+        lambda bridge: mail_get_message(MESSAGE_ID, bridge=bridge),
+        "MESSAGE_LOOKUP_FAILED",
+        id="get-message",
+    ),
+    pytest.param(
+        "get_message.applescript",
+        lambda bridge: mail_reply_latest_in_thread(MESSAGE_ID, "Thanks", bridge=bridge, settings=FULL_ACCESS),
+        "THREAD_REPLY_FAILED",
+        id="reply-latest-thread-lookup",
+    ),
+]
+
+
+@pytest.mark.parametrize(("script", "call", "code"), NON_SEND_PATHS)
+def test_non_send_timeout_keeps_ordinary_error(monkeypatch, script, call, code) -> None:
+    result = call(_bridge_timing_out_on(monkeypatch, script))
+
+    assert result.ok is False
+    assert result.error_code == code
+    assert "timed out after 7s" in result.message
+    assert "SEND_STATUS_UNKNOWN" not in result.message
+
+
+def _bridge_with_applescript_timeout_on(monkeypatch, *timing_out: str) -> AppleMailBridge:
+    """A real bridge whose script exits with AppleScript's own Apple Event timeout (-1712)."""
+    bridge = AppleMailBridge(script_timeout=300)
+
+    def fake_run(command, **kwargs):
+        script = Path(command[1]).name
+        if script in timing_out:
+            return mail_bridge.CompletedProcess(command, 1, "", f"{script}: execution error: Mail got an error: AppleEvent timed out. (-1712)")
+        stdout = {"get_message.applescript": GET_MESSAGE_ROW}.get(script, "")
+        return mail_bridge.CompletedProcess(command, 0, stdout, "")
+
+    monkeypatch.setattr(mail_bridge, "run", fake_run)
+    return bridge
+
+
+@pytest.mark.parametrize(("script", "call", "where"), SEND_PATHS)
+def test_applescript_event_timeout_on_send_reports_unknown_status(monkeypatch, script, call, where) -> None:
+    # Release review round 2: AppleScript's own -1712 timeout (reachable when the
+    # script timeout is set high) also leaves Mail's send running, so it must not
+    # read as a plain failure that invites a duplicate retry.
+    result = call(_bridge_with_applescript_timeout_on(monkeypatch, script))
+
+    assert result.ok is False
+    assert result.error_code == "SEND_STATUS_UNKNOWN"
+    assert where in result.suggestion
+
+
+@pytest.mark.parametrize(("script", "call", "code"), NON_SEND_PATHS)
+def test_applescript_event_timeout_on_non_send_keeps_ordinary_error(monkeypatch, script, call, code) -> None:
+    result = call(_bridge_with_applescript_timeout_on(monkeypatch, script))
+
+    assert result.ok is False
+    assert result.error_code == code

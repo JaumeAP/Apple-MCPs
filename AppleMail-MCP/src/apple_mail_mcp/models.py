@@ -84,7 +84,7 @@ class MessageRecord(MessageSummary):
 
 def normalized_thread_subject(subject: str) -> str:
     cleaned = re.sub(r"^\s*((re|fw|fwd):\s*)+", "", subject or "", flags=re.IGNORECASE).strip()
-    return cleaned or (subject or "").strip()
+    return cleaned
 
 
 @dataclass
@@ -139,6 +139,7 @@ class HealthResponse:
     visible_drafts: bool
     capabilities: list[str] = field(default_factory=list)
     supports: list[str] = field(default_factory=list)
+    safety_mode_warning: str | None = None
 
 
 @dataclass
@@ -158,6 +159,7 @@ class ErrorResponse:
     ok: bool
     error_code: str
     message: str
+    suggestion: str | None = None
 
 
 @dataclass
@@ -166,6 +168,10 @@ class ReplyRecord:
     subject: str
     reply_all: bool = False
     from_account: str | None = None
+    draft: bool = False
+    note: str | None = None
+    # For a draft: whether its window is open in Mail. None when sent.
+    visible: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -173,6 +179,9 @@ class ReplyRecord:
             "subject": self.subject,
             "reply_all": self.reply_all,
             "from_account": self.from_account,
+            "draft": self.draft,
+            "note": self.note,
+            "visible": self.visible,
         }
 
 
@@ -182,6 +191,10 @@ class ForwardRecord:
     subject: str
     to: list[str] = field(default_factory=list)
     from_account: str | None = None
+    draft: bool = False
+    note: str | None = None
+    # For a draft: whether its window is open in Mail. None when sent.
+    visible: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -189,6 +202,9 @@ class ForwardRecord:
             "subject": self.subject,
             "to": self.to,
             "from_account": self.from_account,
+            "draft": self.draft,
+            "note": self.note,
+            "visible": self.visible,
         }
 
 
@@ -268,9 +284,10 @@ class ThreadMutationRecord:
         }
 
 
-def error_response(error_code: str, message: str) -> ErrorResponse:
+def error_response(error_code: str, message: str, suggestion: str | None = None) -> ErrorResponse:
     return ErrorResponse(
         ok=False,
         error_code=error_code,
         message=message,
+        suggestion=suggestion,
     )

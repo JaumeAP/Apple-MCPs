@@ -50,18 +50,22 @@
         "detect defaults",
         "apple detect defaults"
       ],
-      "argument_summary": [],
-      "description": "Detect sensible default mail, calendar, reminders, and notes targets, then persist them if missing.",
+      "argument_summary": [
+        "probe_apps: boolean (optional)"
+      ],
+      "description": "Read saved defaults without probing apps. Set probe_apps=true to discover and persist missing Mail, Calendar, Reminders, and Notes targets; this may open apps and request macOS permissions.",
       "domain": "apple",
       "example_calls": [
         {
-          "arguments": {},
+          "arguments": {
+            "probe_apps": false
+          },
           "tool": "apple_detect_defaults"
         }
       ],
       "name": "apple_detect_defaults",
-      "read_only": true,
-      "risk_level": "low",
+      "read_only": false,
+      "risk_level": "high",
       "schema_ref": "apple_detect_defaults",
       "tags": [
         "assistant",
@@ -70,22 +74,23 @@
         "detect",
         "defaults",
         "default",
-        "sensible",
+        "saved",
+        "without",
+        "probing",
+        "apps",
+        "set",
+        "probe",
+        "true",
+        "discover",
+        "persist",
+        "missing",
         "mail",
         "calendar",
         "reminders",
-        "reminder",
-        "notes",
-        "not",
-        "targets",
-        "target",
-        "then",
-        "persist",
-        "them",
-        "missing"
+        "reminder"
       ],
       "title": "Apple Detect Defaults",
-      "usage_intent": "Detect sensible default mail, calendar, reminders, and notes targets, then persist them if missing."
+      "usage_intent": "Read saved defaults without probing apps. Set probe_apps=true to discover and persist missing Mail, Calendar, Reminders, and Notes targets; this may open apps and request macOS permissions."
     },
     {
       "aliases": [
@@ -119,7 +124,7 @@
       ],
       "name": "apple_update_preferences",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_update_preferences",
       "tags": [
         "assistant",
@@ -165,8 +170,8 @@
         }
       ],
       "name": "apple_detect_digest_folder",
-      "read_only": true,
-      "risk_level": "low",
+      "read_only": false,
+      "risk_level": "high",
       "schema_ref": "apple_detect_digest_folder",
       "tags": [
         "assistant",
@@ -214,7 +219,7 @@
       ],
       "name": "apple_set_digest_folder",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_set_digest_folder",
       "tags": [
         "assistant",
@@ -320,7 +325,7 @@
       ],
       "name": "apple_update_contact_preferences",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_update_contact_preferences",
       "tags": [
         "assistant",
@@ -733,7 +738,7 @@
       ],
       "name": "apple_archive_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_archive_message",
       "tags": [
         "assistant",
@@ -822,7 +827,7 @@
       ],
       "name": "apple_undo_action",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_undo_action",
       "tags": [
         "assistant",
@@ -1317,7 +1322,7 @@
       ],
       "name": "apple_route_or_run_shortcut",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_route_or_run_shortcut",
       "tags": [
         "assistant",
@@ -1576,7 +1581,7 @@
       ],
       "name": "apple_tag_file",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_tag_file",
       "tags": [
         "assistant",
@@ -1623,7 +1628,7 @@
       ],
       "name": "apple_update_system_setting",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_update_system_setting",
       "tags": [
         "assistant",
@@ -1660,7 +1665,7 @@
         "text: string (optional)",
         "label: string (optional)"
       ],
-      "description": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click, keys, type) require full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code are always refused.",
+      "description": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click_menu_path, press_keys, type_text, click_button, choose_popup_value) require full_access and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty), and that app must come to the front before any input is sent. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -1698,7 +1703,7 @@
         "click"
       ],
       "title": "Apple Control Frontmost App",
-      "usage_intent": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click, keys, type) require full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code are always refused."
+      "usage_intent": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click_menu_path, press_keys, type_text, click_button, choose_popup_value) require full_access and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty), and that app must come to the front before any input is sent. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -2346,7 +2351,7 @@
       ],
       "name": "apple_send_message_interactive",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "apple_send_message_interactive",
       "tags": [
         "assistant",
@@ -2467,7 +2472,7 @@
         "apple overview"
       ],
       "argument_summary": [],
-      "description": "Return an aggregated Apple ecosystem overview using the standalone domain resources.",
+      "description": "Return domain health and saved preferences; defer permission-sensitive data reads and Shortcuts library enumeration.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2484,16 +2489,23 @@
         "unified",
         "cross-app",
         "overview",
-        "aggregated",
-        "ecosystem",
-        "using",
-        "standalone",
         "domain",
-        "resources",
-        "resourc"
+        "health",
+        "saved",
+        "preferences",
+        "preferenc",
+        "defer",
+        "permission",
+        "sensitive",
+        "data",
+        "reads",
+        "shortcuts",
+        "shortcut",
+        "library",
+        "enumeration"
       ],
       "title": "Apple Overview",
-      "usage_intent": "Return an aggregated Apple ecosystem overview using the standalone domain resources."
+      "usage_intent": "Return domain health and saved preferences; defer permission-sensitive data reads and Shortcuts library enumeration."
     },
     {
       "aliases": [
@@ -2650,7 +2662,7 @@
         "mail health"
       ],
       "argument_summary": [],
-      "description": "Delegated Apple domain tool 'mail_health' exposed through Apple-Tools-MCP.",
+      "description": "Report the active Apple Mail MCP configuration.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2668,15 +2680,13 @@
         "cross-app",
         "mail",
         "health",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "report",
+        "active",
+        "mcp",
+        "configuration"
       ],
       "title": "Mail Health",
-      "usage_intent": "Delegated Apple domain tool 'mail_health' exposed through Apple-Tools-MCP."
+      "usage_intent": "Report the active Apple Mail MCP configuration."
     },
     {
       "aliases": [
@@ -2689,7 +2699,7 @@
       "argument_summary": [
         "account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_list_mailboxes' exposed through Apple-Tools-MCP.",
+      "description": "List Apple Mail mailboxes, optionally filtered by account.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2710,15 +2720,12 @@
         "mail",
         "mailboxes",
         "mailbox",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "optionally",
+        "filtered",
+        "account"
       ],
-      "title": "Mail List Mailboxes",
-      "usage_intent": "Delegated Apple domain tool 'mail_list_mailboxes' exposed through Apple-Tools-MCP."
+      "title": "List Mailboxes",
+      "usage_intent": "List Apple Mail mailboxes, optionally filtered by account."
     },
     {
       "aliases": [
@@ -2732,9 +2739,10 @@
         "query: string (required)",
         "mailbox: string (optional)",
         "unread_only: boolean (optional)",
-        "limit: integer (optional)"
+        "limit: integer (optional)",
+        "account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_search_messages' exposed through Apple-Tools-MCP.",
+      "description": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2757,15 +2765,22 @@
         "search",
         "messages",
         "messag",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "query",
+        "optional",
+        "account",
+        "mailbox",
+        "unread",
+        "filters",
+        "filter",
+        "without",
+        "accounts",
+        "are",
+        "searched",
+        "order",
+        "limit"
       ],
-      "title": "Mail Search Messages",
-      "usage_intent": "Delegated Apple domain tool 'mail_search_messages' exposed through Apple-Tools-MCP."
+      "title": "Search Mail",
+      "usage_intent": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account."
     },
     {
       "aliases": [
@@ -2778,7 +2793,7 @@
       "argument_summary": [
         "message_id: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'mail_get_message' exposed through Apple-Tools-MCP.",
+      "description": "Fetch a single Apple Mail message by message_id.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2798,15 +2813,12 @@
         "cross-app",
         "mail",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "email",
+        "fetch",
+        "single"
       ],
-      "title": "Mail Get Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_get_message' exposed through Apple-Tools-MCP."
+      "title": "Get Email",
+      "usage_intent": "Fetch a single Apple Mail message by message_id."
     },
     {
       "aliases": [
@@ -2820,7 +2832,7 @@
         "message_id: string (required)",
         "limit: integer (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_get_thread' exposed through Apple-Tools-MCP.",
+      "description": "Find related messages in the same mailbox thread by normalized subject, anchored on a message_id.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2841,15 +2853,19 @@
         "cross-app",
         "mail",
         "thread",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "find",
+        "related",
+        "messages",
+        "messag",
+        "same",
+        "mailbox",
+        "normalized",
+        "subject",
+        "anchored",
+        "message"
       ],
-      "title": "Mail Get Thread",
-      "usage_intent": "Delegated Apple domain tool 'mail_get_thread' exposed through Apple-Tools-MCP."
+      "title": "Get Thread",
+      "usage_intent": "Find related messages in the same mailbox thread by normalized subject, anchored on a message_id."
     },
     {
       "aliases": [
@@ -2868,7 +2884,7 @@
         "attachments: array (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_compose_draft' exposed through Apple-Tools-MCP.",
+      "description": "Create a draft message in Apple Mail without sending it. Optionally specify from_account as an email address or account name to set the sender.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2890,15 +2906,22 @@
         "mail",
         "compose",
         "draft",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "create",
+        "message",
+        "without",
+        "sending",
+        "optionally",
+        "specify",
+        "account",
+        "email",
+        "address",
+        "addres",
+        "name",
+        "set",
+        "sender"
       ],
-      "title": "Mail Compose Draft",
-      "usage_intent": "Delegated Apple domain tool 'mail_compose_draft' exposed through Apple-Tools-MCP."
+      "title": "Compose Draft",
+      "usage_intent": "Create a draft message in Apple Mail without sending it. Optionally specify from_account as an email address or account name to set the sender."
     },
     {
       "aliases": [
@@ -2914,7 +2937,7 @@
         "reply_all: boolean (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_reply_message' exposed through Apple-Tools-MCP.",
+      "description": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access (check `sent` in the result).",
       "domain": "apple",
       "example_calls": [
         {
@@ -2927,7 +2950,7 @@
       ],
       "name": "mail_reply_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_reply_message",
       "tags": [
         "assistant",
@@ -2936,15 +2959,23 @@
         "mail",
         "reply",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "existing",
+        "email",
+        "provide",
+        "body",
+        "text",
+        "set",
+        "all",
+        "true",
+        "recipients",
+        "recipient",
+        "optionally",
+        "specify",
+        "account",
+        "sent"
       ],
-      "title": "Mail Reply Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_reply_message' exposed through Apple-Tools-MCP."
+      "title": "Reply to Message",
+      "usage_intent": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access (check `sent` in the result)."
     },
     {
       "aliases": [
@@ -2961,7 +2992,7 @@
         "from_account: string (optional)",
         "limit: integer (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_reply_latest_in_thread' exposed through Apple-Tools-MCP.",
+      "description": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access (check `sent` in the result).",
       "domain": "apple",
       "example_calls": [
         {
@@ -2974,7 +3005,7 @@
       ],
       "name": "mail_reply_latest_in_thread",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_reply_latest_in_thread",
       "tags": [
         "assistant",
@@ -2984,15 +3015,22 @@
         "reply",
         "latest",
         "thread",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "find",
+        "related",
+        "message",
+        "same",
+        "mailbox",
+        "that",
+        "sent",
+        "immediately",
+        "needs",
+        "need",
+        "full",
+        "access",
+        "acces"
       ],
-      "title": "Mail Reply Latest In Thread",
-      "usage_intent": "Delegated Apple domain tool 'mail_reply_latest_in_thread' exposed through Apple-Tools-MCP."
+      "title": "Reply To Latest In Thread",
+      "usage_intent": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access (check `sent` in the result)."
     },
     {
       "aliases": [
@@ -3008,7 +3046,7 @@
         "body: string (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_forward_message' exposed through Apple-Tools-MCP.",
+      "description": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access (check `sent` in the result).",
       "domain": "apple",
       "example_calls": [
         {
@@ -3021,7 +3059,7 @@
       ],
       "name": "mail_forward_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_forward_message",
       "tags": [
         "assistant",
@@ -3030,15 +3068,23 @@
         "mail",
         "forward",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "existing",
+        "email",
+        "new",
+        "recipients",
+        "recipient",
+        "provide",
+        "optionally",
+        "prepend",
+        "body",
+        "text",
+        "specify",
+        "account",
+        "sent",
+        "immediately"
       ],
-      "title": "Mail Forward Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_forward_message' exposed through Apple-Tools-MCP."
+      "title": "Forward Message",
+      "usage_intent": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access (check `sent` in the result)."
     },
     {
       "aliases": [
@@ -3052,7 +3098,7 @@
         "message_id: string (required)",
         "is_read: boolean (required)"
       ],
-      "description": "Delegated Apple domain tool 'mail_mark_message' exposed through Apple-Tools-MCP.",
+      "description": "Set the read status of an email message. Pass is_read=true to mark as read, is_read=false to mark as unread.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3065,7 +3111,7 @@
       ],
       "name": "mail_mark_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_mark_message",
       "tags": [
         "assistant",
@@ -3074,15 +3120,18 @@
         "mail",
         "mark",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "unread",
+        "set",
+        "status",
+        "statu",
+        "email",
+        "pass",
+        "pas",
+        "true",
+        "false"
       ],
-      "title": "Mail Mark Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_mark_message' exposed through Apple-Tools-MCP."
+      "title": "Mark Message Read/Unread",
+      "usage_intent": "Set the read status of an email message. Pass is_read=true to mark as read, is_read=false to mark as unread."
     },
     {
       "aliases": [
@@ -3097,7 +3146,7 @@
         "target_mailbox: string (required)",
         "target_account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_move_message' exposed through Apple-Tools-MCP.",
+      "description": "Move an email message to a different mailbox. Optionally specify target_account if the mailbox is in a different account.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3110,7 +3159,7 @@
       ],
       "name": "mail_move_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_move_message",
       "tags": [
         "assistant",
@@ -3119,15 +3168,16 @@
         "mail",
         "move",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "email",
+        "different",
+        "mailbox",
+        "optionally",
+        "specify",
+        "target",
+        "account"
       ],
-      "title": "Mail Move Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_move_message' exposed through Apple-Tools-MCP."
+      "title": "Move Message",
+      "usage_intent": "Move an email message to a different mailbox. Optionally specify target_account if the mailbox is in a different account."
     },
     {
       "aliases": [
@@ -3143,7 +3193,7 @@
         "archive_account: string (optional)",
         "limit: integer (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_archive_thread' exposed through Apple-Tools-MCP.",
+      "description": "Move related messages in the same mailbox thread to the target archive mailbox.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3156,7 +3206,7 @@
       ],
       "name": "mail_archive_thread",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "mail_archive_thread",
       "tags": [
         "assistant",
@@ -3165,15 +3215,16 @@
         "mail",
         "archive",
         "thread",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "move",
+        "related",
+        "messages",
+        "messag",
+        "same",
+        "mailbox",
+        "target"
       ],
-      "title": "Mail Archive Thread",
-      "usage_intent": "Delegated Apple domain tool 'mail_archive_thread' exposed through Apple-Tools-MCP."
+      "title": "Archive Thread",
+      "usage_intent": "Move related messages in the same mailbox thread to the target archive mailbox."
     },
     {
       "aliases": [
@@ -3186,7 +3237,7 @@
       "argument_summary": [
         "message_id: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'mail_delete_message' exposed through Apple-Tools-MCP.",
+      "description": "Delete (trash) an email message by its message_id.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3207,15 +3258,12 @@
         "mail",
         "delete",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "trash",
+        "email",
+        "its"
       ],
-      "title": "Mail Delete Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_delete_message' exposed through Apple-Tools-MCP."
+      "title": "Delete Message",
+      "usage_intent": "Delete (trash) an email message by its message_id."
     },
     {
       "aliases": [
@@ -3234,7 +3282,7 @@
         "attachments: array (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'mail_send_message' exposed through Apple-Tools-MCP.",
+      "description": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3256,15 +3304,20 @@
         "mail",
         "send",
         "message",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "email",
+        "immediately",
+        "via",
+        "optionally",
+        "specify",
+        "account",
+        "address",
+        "addres",
+        "name",
+        "set",
+        "sender"
       ],
-      "title": "Mail Send Message",
-      "usage_intent": "Delegated Apple domain tool 'mail_send_message' exposed through Apple-Tools-MCP."
+      "title": "Send Email",
+      "usage_intent": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender."
     },
     {
       "aliases": [
@@ -3310,7 +3363,7 @@
         "calendar list calendars"
       ],
       "argument_summary": [],
-      "description": "List available Apple Calendar calendars.",
+      "description": "List available Apple Calendar calendars. Select by name and source, then pass the returned calendar_id unchanged. Re-list after Calendar access changes to refresh identifiers.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3328,10 +3381,24 @@
         "cross-app",
         "calendar",
         "calendars",
-        "available"
+        "available",
+        "select",
+        "name",
+        "source",
+        "then",
+        "pass",
+        "pas",
+        "returned",
+        "unchanged",
+        "after",
+        "access",
+        "acces",
+        "changes",
+        "chang",
+        "refresh"
       ],
-      "title": "Calendar List Calendars",
-      "usage_intent": "List available Apple Calendar calendars."
+      "title": "List Calendars",
+      "usage_intent": "List available Apple Calendar calendars. Select by name and source, then pass the returned calendar_id unchanged. Re-list after Calendar access changes to refresh identifiers."
     },
     {
       "aliases": [
@@ -3347,7 +3414,7 @@
         "calendar_id: string (optional)",
         "limit: integer (optional)"
       ],
-      "description": "List calendar events in a time window, optionally filtered to one calendar.",
+      "description": "List calendar events in a time window, optionally filtered to one calendar. Use calendar_id from calendar_list_calendars. Listing through native EventKit returns native event IDs for full alarm edits.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3373,10 +3440,19 @@
         "window",
         "optionally",
         "filtered",
-        "one"
+        "one",
+        "calendars",
+        "listing",
+        "native",
+        "eventkit",
+        "returns",
+        "ids",
+        "full",
+        "alarm",
+        "edits"
       ],
-      "title": "Calendar List Events",
-      "usage_intent": "List calendar events in a time window, optionally filtered to one calendar."
+      "title": "List Events",
+      "usage_intent": "List calendar events in a time window, optionally filtered to one calendar. Use calendar_id from calendar_list_calendars. Listing through native EventKit returns native event IDs for full alarm edits."
     },
     {
       "aliases": [
@@ -3414,7 +3490,7 @@
         "details",
         "detail"
       ],
-      "title": "Calendar Get Event",
+      "title": "Get Event",
       "usage_intent": "Fetch full details for a calendar event by event_id."
     },
     {
@@ -3435,7 +3511,7 @@
         "all_day: boolean (optional)",
         "recurrence: object (optional)"
       ],
-      "description": "Create a new event in a specific Apple Calendar calendar.",
+      "description": "Create a new event in a specific Apple Calendar calendar. Use the exact calendar_id returned by calendar_list_calendars. With native access, a unique calendar name resolves to its native calendar; duplicate names return AMBIGUOUS_CALENDAR. Optional alarms: list of {minutes_before: N} or {absolute_iso: ISO datetime}. Automation can add initial display alerts only when no inherited alerts need removal; full alarm editing requires native EventKit access.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3460,10 +3536,22 @@
         "create",
         "event",
         "new",
-        "specific"
+        "specific",
+        "exact",
+        "returned",
+        "calendars",
+        "native",
+        "access",
+        "acces",
+        "unique",
+        "name",
+        "resolves",
+        "resolv",
+        "its",
+        "duplicate"
       ],
-      "title": "Calendar Create Event",
-      "usage_intent": "Create a new event in a specific Apple Calendar calendar."
+      "title": "Create Event",
+      "usage_intent": "Create a new event in a specific Apple Calendar calendar. Use the exact calendar_id returned by calendar_list_calendars. With native access, a unique calendar name resolves to its native calendar; duplicate names return AMBIGUOUS_CALENDAR. Optional alarms: list of {minutes_before: N} or {absolute_iso: ISO datetime}. Automation can add initial display alerts only when no inherited alerts need removal; full alarm editing requires native EventKit access."
     },
     {
       "aliases": [
@@ -3483,7 +3571,7 @@
         "location: string (optional)",
         "all_day: boolean (optional)"
       ],
-      "description": "Update one or more fields on an existing calendar event. With native Calendar access, a recurring event is changed for one occurrence only, not the rest of the series: the occurrence named by an event_id from list or get (\"<id>@<original start>\"), or the first occurrence for a bare id. The automation fallback may act on the whole series. An empty or blank (only whitespace or zero-width characters) notes or location clears that field; an empty calendar_id does not move the event.",
+      "description": "Update one or more fields on an existing calendar event. An empty or blank (only whitespace or zero-width characters) notes or location clears that field; an empty calendar_id does not move the event. For full alarm edits, list events using a native calendar_id and pass the returned native event_id. Existing applescript:: IDs continue to use automation after access changes. Optional alarms: list of {minutes_before: N} or {absolute_iso: ISO datetime}; pass [] to clear alarms, omit to leave unchanged. Replacing or clearing existing alarms, or combining explicit alarms with other field edits, requires native EventKit access. Automation rejects combined requests before any mutation, including [] or unchanged field values. Omit alarms for ordinary field edits; alarm-only initial alerts or [] no-ops require all alert collections verified empty. For a repeating event (recurring: true in calendar_list_events), pass scope and, for one occurrence or those following it, occurrence_start_iso (not needed when the event_id is an occurrence id, \"<id>@<original start>\", from list or get). Without scope, the user is asked to choose when the client supports forms; otherwise the call returns RECURRING_EVENT_SCOPE_REQUIRED and nothing changes.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3496,7 +3584,7 @@
       ],
       "name": "calendar_update_event",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "calendar_update_event",
       "tags": [
         "assistant",
@@ -3510,18 +3598,18 @@
         "fields",
         "field",
         "existing",
-        "native",
-        "access",
-        "acces",
-        "recurring",
-        "changed",
-        "occurrence",
+        "empty",
+        "blank",
         "only",
-        "not",
-        "rest"
+        "whitespace",
+        "zero",
+        "width",
+        "characters",
+        "character",
+        "notes"
       ],
-      "title": "Calendar Update Event",
-      "usage_intent": "Update one or more fields on an existing calendar event. With native Calendar access, a recurring event is changed for one occurrence only, not the rest of the series: the occurrence named by an event_id from list or get (\"<id>@<original start>\"), or the first occurrence for a bare id. The automation fallback may act on the whole series. An empty or blank (only whitespace or zero-width characters) notes or location clears that field; an empty calendar_id does not move the event."
+      "title": "Update Event",
+      "usage_intent": "Update one or more fields on an existing calendar event. An empty or blank (only whitespace or zero-width characters) notes or location clears that field; an empty calendar_id does not move the event. For full alarm edits, list events using a native calendar_id and pass the returned native event_id. Existing applescript:: IDs continue to use automation after access changes. Optional alarms: list of {minutes_before: N} or {absolute_iso: ISO datetime}; pass [] to clear alarms, omit to leave unchanged. Replacing or clearing existing alarms, or combining explicit alarms with other field edits, requires native EventKit access. Automation rejects combined requests before any mutation, including [] or unchanged field values. Omit alarms for ordinary field edits; alarm-only initial alerts or [] no-ops require all alert collections verified empty. For a repeating event (recurring: true in calendar_list_events), pass scope and, for one occurrence or those following it, occurrence_start_iso (not needed when the event_id is an occurrence id, \"<id>@<original start>\", from list or get). Without scope, the user is asked to choose when the client supports forms; otherwise the call returns RECURRING_EVENT_SCOPE_REQUIRED and nothing changes."
     },
     {
       "aliases": [
@@ -3532,14 +3620,17 @@
         "calendar delete event"
       ],
       "argument_summary": [
-        "event_id: string (required)"
+        "event_id: string (required)",
+        "scope: string (optional)",
+        "occurrence_start_iso: string (optional)"
       ],
-      "description": "Delete a calendar event by event_id. With native Calendar access, a recurring event is deleted for one occurrence only, not the rest of the series: the occurrence named by an event_id from list or get (\"<id>@<original start>\"), or the first occurrence for a bare id. The automation fallback may delete the whole series.",
+      "description": "Delete a calendar event by event_id. For a repeating event (recurring: true in calendar_list_events), pass scope and, for one occurrence or those following it, occurrence_start_iso (not needed when the event_id is an occurrence id, \"<id>@<original start>\", from list or get). Without scope, the user is asked to choose when the client supports forms; otherwise the call returns RECURRING_EVENT_SCOPE_REQUIRED and nothing changes.",
       "domain": "apple",
       "example_calls": [
         {
           "arguments": {
-            "event_id": "example_event_id"
+            "event_id": "example_event_id",
+            "scope": "occurrence"
           },
           "tool": "calendar_delete_event"
         }
@@ -3555,23 +3646,23 @@
         "calendar",
         "delete",
         "event",
-        "native",
-        "access",
-        "acces",
+        "repeating",
         "recurring",
-        "deleted",
+        "true",
+        "events",
+        "pass",
+        "pas",
+        "scope",
         "one",
         "occurrence",
-        "only",
-        "not",
-        "rest",
-        "series",
-        "sery",
-        "named",
-        "original"
+        "those",
+        "following",
+        "start",
+        "iso",
+        "not"
       ],
-      "title": "Calendar Delete Event",
-      "usage_intent": "Delete a calendar event by event_id. With native Calendar access, a recurring event is deleted for one occurrence only, not the rest of the series: the occurrence named by an event_id from list or get (\"<id>@<original start>\"), or the first occurrence for a bare id. The automation fallback may delete the whole series."
+      "title": "Delete Event",
+      "usage_intent": "Delete a calendar event by event_id. For a repeating event (recurring: true in calendar_list_events), pass scope and, for one occurrence or those following it, occurrence_start_iso (not needed when the event_id is an occurrence id, \"<id>@<original start>\", from list or get). Without scope, the user is asked to choose when the client supports forms; otherwise the call returns RECURRING_EVENT_SCOPE_REQUIRED and nothing changes."
     },
     {
       "aliases": [
@@ -3640,7 +3731,7 @@
         "lists",
         "available"
       ],
-      "title": "Reminders List Lists",
+      "title": "List Reminder Lists",
       "usage_intent": "List available Apple Reminders lists."
     },
     {
@@ -3654,7 +3745,7 @@
       "argument_summary": [
         "title: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'reminders_create_list' exposed through Apple-Tools-MCP.",
+      "description": "Create a new Apple Reminders list.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3675,15 +3766,10 @@
         "reminders",
         "reminder",
         "create",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "new"
       ],
-      "title": "Reminders Create List",
-      "usage_intent": "Delegated Apple domain tool 'reminders_create_list' exposed through Apple-Tools-MCP."
+      "title": "Create Reminder List",
+      "usage_intent": "Create a new Apple Reminders list."
     },
     {
       "aliases": [
@@ -3696,7 +3782,7 @@
       "argument_summary": [
         "list_id: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'reminders_delete_list' exposed through Apple-Tools-MCP.",
+      "description": "Delete a reminder list entirely. Requires full_access safety mode.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3717,15 +3803,17 @@
         "reminders",
         "reminder",
         "delete",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "entirely",
+        "requires",
+        "requir",
+        "full",
+        "access",
+        "acces",
+        "safety",
+        "mode"
       ],
-      "title": "Reminders Delete List",
-      "usage_intent": "Delegated Apple domain tool 'reminders_delete_list' exposed through Apple-Tools-MCP."
+      "title": "Delete Reminder List",
+      "usage_intent": "Delete a reminder list entirely. Requires full_access safety mode."
     },
     {
       "aliases": [
@@ -3770,7 +3858,7 @@
         "filters",
         "filter"
       ],
-      "title": "Reminders List Reminders",
+      "title": "List Reminders",
       "usage_intent": "List reminders with optional list and due-date filters."
     },
     {
@@ -3809,7 +3897,7 @@
         "details",
         "detail"
       ],
-      "title": "Reminders Get Reminder",
+      "title": "Get Reminder",
       "usage_intent": "Fetch full details for a reminder by reminder_id."
     },
     {
@@ -3855,7 +3943,7 @@
         "new",
         "specific"
       ],
-      "title": "Reminders Create Reminder",
+      "title": "Create Reminder",
       "usage_intent": "Create a new reminder in a specific Apple Reminders list."
     },
     {
@@ -3889,7 +3977,7 @@
       ],
       "name": "reminders_update_reminder",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "reminders_update_reminder",
       "tags": [
         "assistant",
@@ -3913,7 +4001,7 @@
         "zero",
         "width"
       ],
-      "title": "Reminders Update Reminder",
+      "title": "Update Reminder",
       "usage_intent": "Update one or more fields on an existing reminder. An empty list_id leaves the list unchanged; an empty or blank (only whitespace or zero-width characters) notes clears the notes."
     },
     {
@@ -3939,7 +4027,7 @@
       ],
       "name": "reminders_complete_reminder",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "reminders_complete_reminder",
       "tags": [
         "assistant",
@@ -3951,7 +4039,7 @@
         "mark",
         "completed"
       ],
-      "title": "Reminders Complete Reminder",
+      "title": "Complete Reminder",
       "usage_intent": "Mark a reminder as completed."
     },
     {
@@ -3977,7 +4065,7 @@
       ],
       "name": "reminders_uncomplete_reminder",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "reminders_uncomplete_reminder",
       "tags": [
         "assistant",
@@ -3990,7 +4078,7 @@
         "not",
         "completed"
       ],
-      "title": "Reminders Uncomplete Reminder",
+      "title": "Uncomplete Reminder",
       "usage_intent": "Mark a reminder as not completed."
     },
     {
@@ -4026,7 +4114,7 @@
         "reminder",
         "delete"
       ],
-      "title": "Reminders Delete Reminder",
+      "title": "Delete Reminder",
       "usage_intent": "Delete a reminder by reminder_id."
     },
     {
@@ -4101,7 +4189,7 @@
         "one",
         "folder"
       ],
-      "title": "Shortcuts List Shortcuts",
+      "title": "List Shortcuts",
       "usage_intent": "List Apple Shortcuts, optionally restricted to one folder."
     },
     {
@@ -4134,7 +4222,7 @@
         "folders",
         "folder"
       ],
-      "title": "Shortcuts List Folders",
+      "title": "List Shortcut Folders",
       "usage_intent": "List Apple Shortcuts folders."
     },
     {
@@ -4175,7 +4263,7 @@
         "its",
         "metadata"
       ],
-      "title": "Shortcuts View Shortcut",
+      "title": "View Shortcut",
       "usage_intent": "Open a shortcut in the Shortcuts app by name or identifier and return its metadata."
     },
     {
@@ -4206,7 +4294,7 @@
       ],
       "name": "shortcuts_run_shortcut",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "shortcuts_run_shortcut",
       "tags": [
         "assistant",
@@ -4223,7 +4311,7 @@
         "arguments",
         "argument"
       ],
-      "title": "Shortcuts Run Shortcut",
+      "title": "Run Shortcut",
       "usage_intent": "Run a shortcut by name or identifier with optional input and output arguments."
     },
     {
@@ -4299,7 +4387,7 @@
         "access",
         "acces"
       ],
-      "title": "Files List Allowed Roots",
+      "title": "List Allowed Roots",
       "usage_intent": "List the file system roots the server may access."
     },
     {
@@ -4339,7 +4427,7 @@
         "allowed",
         "path"
       ],
-      "title": "Files List Directory",
+      "title": "List Directory",
       "usage_intent": "List files and folders inside an allowed directory path."
     },
     {
@@ -4385,7 +4473,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Search Files",
+      "title": "Search Files",
       "usage_intent": "Search file and folder names inside the allowed roots."
     },
     {
@@ -4427,7 +4515,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Get File Info",
+      "title": "Get File Info",
       "usage_intent": "Get metadata for a file or folder inside the allowed roots."
     },
     {
@@ -4470,7 +4558,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Read Text File",
+      "title": "Read Text File",
       "usage_intent": "Read a UTF-8 text file inside the allowed roots."
     },
     {
@@ -4511,7 +4599,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Recent Files",
+      "title": "Recent Files",
       "usage_intent": "List recently modified files inside the allowed roots."
     },
     {
@@ -4554,7 +4642,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Get Tags",
+      "title": "Get Tags",
       "usage_intent": "Read Finder tags for a file or folder inside the allowed roots."
     },
     {
@@ -4604,7 +4692,7 @@
         "including",
         "icloud"
       ],
-      "title": "Files List Recent Locations",
+      "title": "List Recent Locations",
       "usage_intent": "List recently active parent folders across the allowed roots, including iCloud-aware metadata."
     },
     {
@@ -4647,7 +4735,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Get Icloud Status",
+      "title": "Get iCloud Status",
       "usage_intent": "Report whether local iCloud Drive is available and whether it is part of the current allowed roots."
     },
     {
@@ -4687,7 +4775,7 @@
         "roots",
         "root"
       ],
-      "title": "Files Create Folder",
+      "title": "Create Folder",
       "usage_intent": "Create a folder inside the allowed roots."
     },
     {
@@ -4715,7 +4803,7 @@
       ],
       "name": "files_move_path",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "files_move_path",
       "tags": [
         "assistant",
@@ -4739,7 +4827,7 @@
         "moved",
         "destination"
       ],
-      "title": "Files Move Path",
+      "title": "Move Path",
       "usage_intent": "Move or rename a file or folder inside the allowed roots. An allowed root, or a folder that contains one, is never moved, and the destination may not have a segment that starts with a dot."
     },
     {
@@ -4788,7 +4876,7 @@
         "safety",
         "mode"
       ],
-      "title": "Files Open Path",
+      "title": "Open Path",
       "usage_intent": "Open a file or folder in the default app. Requires safe_manage or full_access safety mode."
     },
     {
@@ -4836,7 +4924,7 @@
         "safety",
         "mode"
       ],
-      "title": "Files Reveal In Finder",
+      "title": "Reveal In Finder",
       "usage_intent": "Reveal a file or folder in Finder. Requires safe_manage or full_access safety mode."
     },
     {
@@ -4864,7 +4952,7 @@
       ],
       "name": "files_set_tags",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "files_set_tags",
       "tags": [
         "assistant",
@@ -4888,7 +4976,7 @@
         "acces",
         "safety"
       ],
-      "title": "Files Set Tags",
+      "title": "Set Tags",
       "usage_intent": "Replace Finder tags for a file or folder. Requires safe_manage or full_access safety mode."
     },
     {
@@ -4940,7 +5028,7 @@
         "safety",
         "mode"
       ],
-      "title": "Files Add Tags",
+      "title": "Add Tags",
       "usage_intent": "Add Finder tags to a file or folder. Requires safe_manage or full_access safety mode."
     },
     {
@@ -4968,7 +5056,7 @@
       ],
       "name": "files_remove_tags",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "files_remove_tags",
       "tags": [
         "assistant",
@@ -4992,7 +5080,7 @@
         "safety",
         "mode"
       ],
-      "title": "Files Remove Tags",
+      "title": "Remove Tags",
       "usage_intent": "Remove Finder tags from a file or folder. Requires safe_manage or full_access safety mode."
     },
     {
@@ -5044,7 +5132,7 @@
         "deletes",
         "delet"
       ],
-      "title": "Files Delete Path",
+      "title": "Delete Path",
       "usage_intent": "Delete a file or a folder inside the allowed roots. A folder with content needs recursive=true, which deletes it and everything in it. An allowed root is never deleted. Requires full_access safety mode."
     },
     {
@@ -5150,7 +5238,7 @@
         "state",
         "maco"
       ],
-      "title": "System Get Battery",
+      "title": "Get Battery",
       "usage_intent": "Get the current battery state from macOS."
     },
     {
@@ -5184,7 +5272,7 @@
         "current",
         "application"
       ],
-      "title": "System Get Frontmost App",
+      "title": "Get Frontmost App",
       "usage_intent": "Get the name of the current frontmost application."
     },
     {
@@ -5220,7 +5308,7 @@
         "applications",
         "application"
       ],
-      "title": "System List Running Apps",
+      "title": "List Running Apps",
       "usage_intent": "List currently running foreground applications."
     },
     {
@@ -5255,7 +5343,7 @@
         "contents",
         "content"
       ],
-      "title": "System Get Clipboard",
+      "title": "Get Clipboard",
       "usage_intent": "Read the current text clipboard contents."
     },
     {
@@ -5294,7 +5382,7 @@
         "exposed",
         "mcp"
       ],
-      "title": "System List Settings Domains",
+      "title": "List Settings Domains",
       "usage_intent": "List the common macOS preference domains exposed by Apple System MCP."
     },
     {
@@ -5335,7 +5423,7 @@
         "accent",
         "color"
       ],
-      "title": "System Get Appearance Settings",
+      "title": "Get Appearance Settings",
       "usage_intent": "Read current macOS appearance settings such as light or dark mode and accent color."
     },
     {
@@ -5375,7 +5463,7 @@
         "increase",
         "contrast"
       ],
-      "title": "System Get Accessibility Settings",
+      "title": "Get Accessibility Settings",
       "usage_intent": "Read common macOS accessibility settings such as reduce motion and increase contrast."
     },
     {
@@ -5414,7 +5502,7 @@
         "magnification",
         "orientation"
       ],
-      "title": "System Get Dock Settings",
+      "title": "Get Dock Settings",
       "usage_intent": "Read common macOS Dock settings such as autohide, magnification, and orientation."
     },
     {
@@ -5457,7 +5545,7 @@
         "view",
         "style"
       ],
-      "title": "System Get Finder Settings",
+      "title": "Get Finder Settings",
       "usage_intent": "Read common macOS Finder settings such as path bar, status bar, and preferred view style."
     },
     {
@@ -5496,7 +5584,7 @@
         "dock",
         "finder"
       ],
-      "title": "System Get Settings Snapshot",
+      "title": "Get Settings Snapshot",
       "usage_intent": "Return a combined read-only snapshot of appearance, accessibility, Dock, and Finder settings."
     },
     {
@@ -5537,7 +5625,7 @@
         "current",
         "state"
       ],
-      "title": "System Get Focus Status",
+      "title": "Get Focus Status",
       "usage_intent": "Return truthful Focus support metadata and the best available current Focus state."
     },
     {
@@ -5577,7 +5665,7 @@
         "focu",
         "metadata"
       ],
-      "title": "System Get Context Snapshot",
+      "title": "Get System Context Snapshot",
       "usage_intent": "Return a richer macOS context snapshot, including battery, frontmost app, and Focus metadata."
     },
     {
@@ -5625,7 +5713,7 @@
         "setting",
         "view"
       ],
-      "title": "System Read Preference Domain",
+      "title": "Read Preference Domain",
       "usage_intent": "Read a macOS preference domain through defaults export for a production-safe, structured settings view."
     },
     {
@@ -5651,7 +5739,7 @@
       ],
       "name": "system_set_appearance_mode",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_appearance_mode",
       "tags": [
         "assistant",
@@ -5665,7 +5753,7 @@
         "light",
         "dark"
       ],
-      "title": "System Set Appearance Mode",
+      "title": "Set Appearance Mode",
       "usage_intent": "Set macOS appearance mode to light or dark."
     },
     {
@@ -5691,7 +5779,7 @@
       ],
       "name": "system_set_show_all_extensions",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_show_all_extensions",
       "tags": [
         "assistant",
@@ -5707,7 +5795,7 @@
         "filename",
         "maco"
       ],
-      "title": "System Set Show All Extensions",
+      "title": "Set Show All Extensions",
       "usage_intent": "Show or hide filename extensions in macOS."
     },
     {
@@ -5733,7 +5821,7 @@
       ],
       "name": "system_set_show_hidden_files",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_show_hidden_files",
       "tags": [
         "assistant",
@@ -5748,7 +5836,7 @@
         "hide",
         "finder"
       ],
-      "title": "System Set Show Hidden Files",
+      "title": "Set Show Hidden Files",
       "usage_intent": "Show or hide hidden files in Finder."
     },
     {
@@ -5774,7 +5862,7 @@
       ],
       "name": "system_set_finder_path_bar",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_finder_path_bar",
       "tags": [
         "assistant",
@@ -5788,7 +5876,7 @@
         "show",
         "hide"
       ],
-      "title": "System Set Finder Path Bar",
+      "title": "Set Finder Path Bar",
       "usage_intent": "Show or hide the Finder path bar."
     },
     {
@@ -5814,7 +5902,7 @@
       ],
       "name": "system_set_finder_status_bar",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_finder_status_bar",
       "tags": [
         "assistant",
@@ -5829,7 +5917,7 @@
         "show",
         "hide"
       ],
-      "title": "System Set Finder Status Bar",
+      "title": "Set Finder Status Bar",
       "usage_intent": "Show or hide the Finder status bar."
     },
     {
@@ -5855,7 +5943,7 @@
       ],
       "name": "system_set_dock_autohide",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_dock_autohide",
       "tags": [
         "assistant",
@@ -5868,7 +5956,7 @@
         "enable",
         "disable"
       ],
-      "title": "System Set Dock Autohide",
+      "title": "Set Dock Autohide",
       "usage_intent": "Enable or disable Dock autohide."
     },
     {
@@ -5894,7 +5982,7 @@
       ],
       "name": "system_set_dock_show_recents",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_dock_show_recents",
       "tags": [
         "assistant",
@@ -5911,7 +5999,7 @@
         "applications",
         "application"
       ],
-      "title": "System Set Dock Show Recents",
+      "title": "Set Dock Show Recents",
       "usage_intent": "Enable or disable recent applications in the Dock."
     },
     {
@@ -5937,7 +6025,7 @@
       ],
       "name": "system_set_reduce_motion",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_reduce_motion",
       "tags": [
         "assistant",
@@ -5953,7 +6041,7 @@
         "accessibility",
         "mode"
       ],
-      "title": "System Set Reduce Motion",
+      "title": "Set Reduce Motion",
       "usage_intent": "Enable or disable macOS reduce motion accessibility mode."
     },
     {
@@ -5979,7 +6067,7 @@
       ],
       "name": "system_set_increase_contrast",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_increase_contrast",
       "tags": [
         "assistant",
@@ -5995,7 +6083,7 @@
         "accessibility",
         "mode"
       ],
-      "title": "System Set Increase Contrast",
+      "title": "Set Increase Contrast",
       "usage_intent": "Enable or disable macOS increase contrast accessibility mode."
     },
     {
@@ -6021,7 +6109,7 @@
       ],
       "name": "system_set_reduce_transparency",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_reduce_transparency",
       "tags": [
         "assistant",
@@ -6037,7 +6125,7 @@
         "accessibility",
         "mode"
       ],
-      "title": "System Set Reduce Transparency",
+      "title": "Set Reduce Transparency",
       "usage_intent": "Enable or disable macOS reduce transparency accessibility mode."
     },
     {
@@ -6063,7 +6151,7 @@
       ],
       "name": "system_set_clipboard",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_clipboard",
       "tags": [
         "assistant",
@@ -6076,7 +6164,7 @@
         "text",
         "maco"
       ],
-      "title": "System Set Clipboard",
+      "title": "Set Clipboard",
       "usage_intent": "Write text into the macOS clipboard."
     },
     {
@@ -6117,7 +6205,7 @@
         "display",
         "maco"
       ],
-      "title": "System Show Notification",
+      "title": "Show Notification",
       "usage_intent": "Display a local macOS notification."
     },
     {
@@ -6158,7 +6246,7 @@
         "using",
         "maco"
       ],
-      "title": "System Open Application",
+      "title": "Open Application",
       "usage_intent": "Open an application by name using macOS."
     },
     {
@@ -6206,7 +6294,7 @@
         "fallback",
         "tool"
       ],
-      "title": "System Gui List Menu Bar Items",
+      "title": "List Menu Bar Items",
       "usage_intent": "List the top-level menu bar items for an application. This is a GUI fallback tool."
     },
     {
@@ -6222,7 +6310,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6259,8 +6347,8 @@
         "requires",
         "requir"
       ],
-      "title": "System Gui Click Menu Path",
-      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "title": "Click Menu Path",
+      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6276,7 +6364,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6313,8 +6401,8 @@
         "full",
         "access"
       ],
-      "title": "System Gui Press Keys",
-      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "title": "Press Keys",
+      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6329,7 +6417,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6366,8 +6454,8 @@
         "access",
         "acces"
       ],
-      "title": "System Gui Type Text",
-      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "title": "Type Text",
+      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6384,7 +6472,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6421,8 +6509,8 @@
         "access",
         "acces"
       ],
-      "title": "System Gui Click Button",
-      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "title": "Click Button",
+      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6439,7 +6527,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6463,8 +6551,8 @@
         "choose",
         "popup",
         "value",
-        "named",
         "pop",
+        "named",
         "button",
         "front",
         "window",
@@ -6476,8 +6564,8 @@
         "requires",
         "requir"
       ],
-      "title": "System Gui Choose Popup Value",
-      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "title": "Choose Pop-Up Value",
+      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6553,7 +6641,7 @@
         "plac",
         "matching"
       ],
-      "title": "Maps Search Places",
+      "title": "Search Places",
       "usage_intent": "Search Apple Maps for matching places."
     },
     {
@@ -6599,7 +6687,7 @@
         "origin",
         "destination"
       ],
-      "title": "Maps Get Directions",
+      "title": "Get Directions",
       "usage_intent": "Get Apple Maps route details between an origin and destination."
     },
     {
@@ -6642,7 +6730,7 @@
         "destination",
         "route"
       ],
-      "title": "Maps Build Maps Link",
+      "title": "Build Maps Link",
       "usage_intent": "Build an Apple Maps URL for a destination or route."
     },
     {
@@ -6683,7 +6771,7 @@
         "directions",
         "direction"
       ],
-      "title": "Maps Open Directions In Maps",
+      "title": "Open Directions In Maps",
       "usage_intent": "Open directions in the Apple Maps app."
     },
     {
@@ -6758,7 +6846,7 @@
         "entries",
         "entry"
       ],
-      "title": "Contacts List Contacts",
+      "title": "List Contacts",
       "usage_intent": "List Apple Contacts entries."
     },
     {
@@ -6777,7 +6865,7 @@
         "emails: array (optional)",
         "note: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'contacts_create_contact' exposed through Apple-Tools-MCP.",
+      "description": "Create a new contact in Apple Contacts with a first name (required) and optional last name, organization, and note.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6799,15 +6887,17 @@
         "contacts",
         "contact",
         "create",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "new",
+        "first",
+        "name",
+        "required",
+        "optional",
+        "last",
+        "organization",
+        "note"
       ],
-      "title": "Contacts Create Contact",
-      "usage_intent": "Delegated Apple domain tool 'contacts_create_contact' exposed through Apple-Tools-MCP."
+      "title": "Create Contact",
+      "usage_intent": "Create a new contact in Apple Contacts with a first name (required) and optional last name, organization, and note."
     },
     {
       "aliases": [
@@ -6826,7 +6916,7 @@
         "emails: array (optional)",
         "note: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'contacts_update_contact' exposed through Apple-Tools-MCP.",
+      "description": "Update an existing contact's information. Only the fields you provide will be changed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6839,7 +6929,7 @@
       ],
       "name": "contacts_update_contact",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "contacts_update_contact",
       "tags": [
         "assistant",
@@ -6848,15 +6938,18 @@
         "contacts",
         "contact",
         "update",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "existing",
+        "information",
+        "only",
+        "fields",
+        "field",
+        "you",
+        "provide",
+        "will",
+        "changed"
       ],
-      "title": "Contacts Update Contact",
-      "usage_intent": "Delegated Apple domain tool 'contacts_update_contact' exposed through Apple-Tools-MCP."
+      "title": "Update Contact",
+      "usage_intent": "Update an existing contact's information. Only the fields you provide will be changed."
     },
     {
       "aliases": [
@@ -6869,7 +6962,7 @@
       "argument_summary": [
         "contact_id: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'contacts_delete_contact' exposed through Apple-Tools-MCP.",
+      "description": "Permanently delete a contact by contact_id. Requires full_access safety mode.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6890,15 +6983,17 @@
         "contacts",
         "contact",
         "delete",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "permanently",
+        "requires",
+        "requir",
+        "full",
+        "access",
+        "acces",
+        "safety",
+        "mode"
       ],
-      "title": "Contacts Delete Contact",
-      "usage_intent": "Delegated Apple domain tool 'contacts_delete_contact' exposed through Apple-Tools-MCP."
+      "title": "Delete Contact",
+      "usage_intent": "Permanently delete a contact by contact_id. Requires full_access safety mode."
     },
     {
       "aliases": [
@@ -6941,7 +7036,7 @@
         "address",
         "addres"
       ],
-      "title": "Contacts Search Contacts",
+      "title": "Search Contacts",
       "usage_intent": "Search Apple Contacts by name, phone number, or email address."
     },
     {
@@ -6981,7 +7076,7 @@
         "detail",
         "record"
       ],
-      "title": "Contacts Get Contact",
+      "title": "Get Contact",
       "usage_intent": "Fetch full details for an Apple Contacts record by contact_id."
     },
     {
@@ -7027,7 +7122,7 @@
         "address",
         "addres"
       ],
-      "title": "Contacts Resolve Message Recipient",
+      "title": "Resolve Message Recipient",
       "usage_intent": "Resolve a contact into a message-ready phone number or email address."
     },
     {
@@ -7096,7 +7191,7 @@
         "accounts",
         "account"
       ],
-      "title": "Notes List Accounts",
+      "title": "List Accounts",
       "usage_intent": "List Apple Notes accounts."
     },
     {
@@ -7136,7 +7231,7 @@
         "folders",
         "folder"
       ],
-      "title": "Notes List Folders",
+      "title": "List Folders",
       "usage_intent": "List Apple Notes folders."
     },
     {
@@ -7179,7 +7274,7 @@
         "folder",
         "account"
       ],
-      "title": "Notes List Notes",
+      "title": "List Notes",
       "usage_intent": "List notes, optionally scoped to a folder or account."
     },
     {
@@ -7219,7 +7314,7 @@
         "details",
         "detail"
       ],
-      "title": "Notes Get Note",
+      "title": "Get Note",
       "usage_intent": "Fetch full details for an Apple Notes note by note_id."
     },
     {
@@ -7263,7 +7358,7 @@
         "folder",
         "account"
       ],
-      "title": "Notes Search Notes",
+      "title": "Search Notes",
       "usage_intent": "Search notes by text, folder, or account."
     },
     {
@@ -7306,7 +7401,7 @@
         "new",
         "folder"
       ],
-      "title": "Notes Create Note",
+      "title": "Create Note",
       "usage_intent": "Create a new note in a folder."
     },
     {
@@ -7321,7 +7416,7 @@
         "note_id: string (required)",
         "body: string (required)"
       ],
-      "description": "Delegated Apple domain tool 'notes_append_to_note' exposed through Apple-Tools-MCP.",
+      "description": "Append plain text to an existing note without replacing its current content. Pass the text as body.",
       "domain": "apple",
       "example_calls": [
         {
@@ -7344,15 +7439,20 @@
         "not",
         "append",
         "note",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "plain",
+        "text",
+        "existing",
+        "without",
+        "replacing",
+        "its",
+        "current",
+        "content",
+        "pass",
+        "pas",
+        "body"
       ],
-      "title": "Notes Append To Note",
-      "usage_intent": "Delegated Apple domain tool 'notes_append_to_note' exposed through Apple-Tools-MCP."
+      "title": "Append to Note",
+      "usage_intent": "Append plain text to an existing note without replacing its current content. Pass the text as body."
     },
     {
       "aliases": [
@@ -7406,7 +7506,7 @@
         "may",
         "lost"
       ],
-      "title": "Notes Update Note",
+      "title": "Update Note",
       "usage_intent": "Update an existing note. A title, body or tags change rewrites the whole body: checklist state may be lost and notes with attachments are refused. Moving with folder_id alone keeps the body."
     },
     {
@@ -7443,7 +7543,7 @@
         "delete",
         "note"
       ],
-      "title": "Notes Delete Note",
+      "title": "Delete Note",
       "usage_intent": "Delete a note by note_id."
     },
     {
@@ -7471,7 +7571,7 @@
       ],
       "name": "notes_move_note",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "notes_move_note",
       "tags": [
         "assistant",
@@ -7484,7 +7584,7 @@
         "different",
         "folder"
       ],
-      "title": "Notes Move Note",
+      "title": "Move Note",
       "usage_intent": "Move a note to a different folder."
     },
     {
@@ -7527,7 +7627,7 @@
         "account",
         "nested"
       ],
-      "title": "Notes Create Folder",
+      "title": "Create Notes Folder",
       "usage_intent": "Create a new folder in an Apple Notes account or nested folder."
     },
     {
@@ -7555,7 +7655,7 @@
       ],
       "name": "notes_rename_folder",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "notes_rename_folder",
       "tags": [
         "assistant",
@@ -7567,7 +7667,7 @@
         "folder",
         "existing"
       ],
-      "title": "Notes Rename Folder",
+      "title": "Rename Folder",
       "usage_intent": "Rename an existing folder."
     },
     {
@@ -7612,7 +7712,7 @@
         "access",
         "acces"
       ],
-      "title": "Notes Delete Folder",
+      "title": "Delete Folder",
       "usage_intent": "Delete an Apple Notes folder together with every note inside it. Requires full_access."
     },
     {
@@ -7650,7 +7750,7 @@
         "attachment",
         "note"
       ],
-      "title": "Notes List Attachments",
+      "title": "List Note Attachments",
       "usage_intent": "List attachments for a note."
     },
     {
@@ -7729,7 +7829,7 @@
         "conversation",
         "recent"
       ],
-      "title": "Messages List Conversations",
+      "title": "List Conversations",
       "usage_intent": "List recent Apple Messages conversations."
     },
     {
@@ -7745,7 +7845,7 @@
         "limit: integer (optional)",
         "offset: integer (optional)"
       ],
-      "description": "Delegated Apple domain tool 'messages_get_conversation' exposed through Apple-Tools-MCP.",
+      "description": "Fetch a single Apple Messages conversation with paginated messages.",
       "domain": "apple",
       "example_calls": [
         {
@@ -7767,15 +7867,12 @@
         "messages",
         "messag",
         "conversation",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "fetch",
+        "single",
+        "paginated"
       ],
-      "title": "Messages Get Conversation",
-      "usage_intent": "Delegated Apple domain tool 'messages_get_conversation' exposed through Apple-Tools-MCP."
+      "title": "Get Conversation",
+      "usage_intent": "Fetch a single Apple Messages conversation with paginated messages."
     },
     {
       "aliases": [
@@ -7819,7 +7916,7 @@
         "text",
         "history"
       ],
-      "title": "Messages Search Messages",
+      "title": "Search Messages",
       "usage_intent": "Search Apple Messages text history."
     },
     {
@@ -7857,7 +7954,7 @@
         "fetch",
         "single"
       ],
-      "title": "Messages Get Message",
+      "title": "Get Message",
       "usage_intent": "Fetch a single Apple Messages message by message_id."
     },
     {
@@ -7897,10 +7994,10 @@
         "messag",
         "attachments",
         "attachment",
-        "chat",
-        "message"
+        "message",
+        "chat"
       ],
-      "title": "Messages List Attachments",
+      "title": "List Message Attachments",
       "usage_intent": "List Apple Messages attachments by chat or message."
     },
     {
@@ -7913,9 +8010,10 @@
       ],
       "argument_summary": [
         "recipient: string (required)",
-        "text: string (required)"
+        "text: string (required)",
+        "service_name: string (optional)"
       ],
-      "description": "Send a new iMessage through Messages.app.",
+      "description": "Send a new message through Messages.app. Sends as iMessage unless service_name is set: SMS or RCS go through the iPhone's carrier and need Text Message Forwarding enabled for this Mac.",
       "domain": "apple",
       "example_calls": [
         {
@@ -7928,7 +8026,7 @@
       ],
       "name": "messages_send_message",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "messages_send_message",
       "tags": [
         "assistant",
@@ -7939,10 +8037,21 @@
         "send",
         "message",
         "new",
-        "imessage"
+        "sends",
+        "imessage",
+        "unless",
+        "unles",
+        "service",
+        "name",
+        "set",
+        "sms",
+        "rcs",
+        "iphone",
+        "carrier",
+        "need"
       ],
-      "title": "Messages Send Message",
-      "usage_intent": "Send a new iMessage through Messages.app."
+      "title": "Send Message",
+      "usage_intent": "Send a new message through Messages.app. Sends as iMessage unless service_name is set: SMS or RCS go through the iPhone's carrier and need Text Message Forwarding enabled for this Mac."
     },
     {
       "aliases": [
@@ -7954,9 +8063,10 @@
       ],
       "argument_summary": [
         "chat_id: string (required)",
-        "text: string (required)"
+        "text: string (required)",
+        "service_name: string (optional)"
       ],
-      "description": "Reply to an Apple Messages conversation using its chat_id. Supports both one-to-one and group chats.",
+      "description": "Reply to an Apple Messages conversation using its chat_id. Supports both one-to-one and group chats. One-to-one replies use the service of the thread's latest message (SMS/RCS threads stay SMS/RCS) unless service_name is set. Group replies always use the group's existing service; service_name is rejected for groups unless it matches.",
       "domain": "apple",
       "example_calls": [
         {
@@ -7969,7 +8079,7 @@
       ],
       "name": "messages_reply_in_conversation",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "messages_reply_in_conversation",
       "tags": [
         "assistant",
@@ -7987,10 +8097,14 @@
         "both",
         "one",
         "group",
-        "chats"
+        "chats",
+        "replies",
+        "service",
+        "thread",
+        "latest"
       ],
-      "title": "Messages Reply In Conversation",
-      "usage_intent": "Reply to an Apple Messages conversation using its chat_id. Supports both one-to-one and group chats."
+      "title": "Reply In Conversation",
+      "usage_intent": "Reply to an Apple Messages conversation using its chat_id. Supports both one-to-one and group chats. One-to-one replies use the service of the thread's latest message (SMS/RCS threads stay SMS/RCS) unless service_name is set. Group replies always use the group's existing service; service_name is rejected for groups unless it matches."
     },
     {
       "aliases": [
@@ -8003,9 +8117,10 @@
       "argument_summary": [
         "recipient: string (required)",
         "file_path: string (required)",
-        "text: string (optional)"
+        "text: string (optional)",
+        "service_name: string (optional)"
       ],
-      "description": "Delegated Apple domain tool 'messages_send_attachment' exposed through Apple-Tools-MCP.",
+      "description": "Send a file attachment via Apple Messages to a recipient. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again.",
       "domain": "apple",
       "example_calls": [
         {
@@ -8018,7 +8133,7 @@
       ],
       "name": "messages_send_attachment",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "messages_send_attachment",
       "tags": [
         "assistant",
@@ -8028,15 +8143,22 @@
         "messag",
         "send",
         "attachment",
-        "delegated",
-        "domain",
-        "tool",
-        "exposed",
-        "tools",
-        "mcp"
+        "file",
+        "via",
+        "recipient",
+        "optionally",
+        "include",
+        "text",
+        "message",
+        "which",
+        "sent",
+        "after",
+        "waits",
+        "wait",
+        "seconds"
       ],
-      "title": "Messages Send Attachment",
-      "usage_intent": "Delegated Apple domain tool 'messages_send_attachment' exposed through Apple-Tools-MCP."
+      "title": "Send Attachment",
+      "usage_intent": "Send a file attachment via Apple Messages to a recipient. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again."
     },
     {
       "aliases": [

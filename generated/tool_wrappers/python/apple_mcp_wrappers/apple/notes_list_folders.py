@@ -11,7 +11,7 @@ async def notes_list_folders(
     limit: int | None = None,
     offset: int | None = None
 ) -> Any:
-    """Notes List Folders
+    """List Folders
 
     List Apple Notes folders.
 

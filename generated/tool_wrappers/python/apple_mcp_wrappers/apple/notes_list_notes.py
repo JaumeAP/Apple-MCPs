@@ -12,7 +12,7 @@ async def notes_list_notes(
     limit: int | None = None,
     offset: int | None = None
 ) -> Any:
-    """Notes List Notes
+    """List Notes
 
     List notes, optionally scoped to a folder or account.
 

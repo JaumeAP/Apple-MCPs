@@ -9,7 +9,7 @@ async def system_set_finder_status_bar(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Finder Status Bar
+    """Set Finder Status Bar
 
     Show or hide the Finder status bar.
 

@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def shortcuts_list_folders(
     client: MCPToolCaller
 ) -> Any:
-    """Shortcuts List Folders
+    """List Shortcut Folders
 
     List Apple Shortcuts folders.
 

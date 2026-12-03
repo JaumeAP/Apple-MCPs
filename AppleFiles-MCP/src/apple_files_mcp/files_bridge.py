@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import errno
 import heapq
 import os
 import plistlib
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from apple_files_mcp.config import load_settings
 from apple_files_mcp.models import FileEntry
+from apple_mcp_common.atomic import rename_without_replacement
 
 
 @dataclass(frozen=True)
@@ -65,38 +67,48 @@ class FilesBridge:
     def _location_kind(self, path: Path) -> str:
         return "icloud" if self._is_icloud_path(path) else "local"
 
-    def _ensure_allowed(self, path: str, *, allow_missing: bool = False, refuse_hidden: bool = False) -> Path:
+    def _ensure_allowed(
+        self, path: str, *, allow_missing: bool = False, follow_leaf: bool = True, refuse_hidden: bool = False
+    ) -> Path:
+        self._validate_path(path)
         candidate = Path(path).expanduser()
-        resolved = candidate.resolve(strict=False)
-        if not allow_missing and not resolved.exists():
+        if not follow_leaf and candidate.name == "..":
+            raise FilesBridgeError("INVALID_INPUT", "A mutation path cannot end in '..'.")
+        resolved = candidate.resolve(strict=False) if follow_leaf else candidate.parent.resolve(strict=False) / candidate.name
+        # Scope comes first, and the refusal names the path as it was given. Checking
+        # existence first, or echoing the resolved path, would tell a caller whether
+        # a path outside the roots exists and where a link inside them points.
+        if not any(resolved.is_relative_to(root) for root in self.allowed_roots):
+            raise FilesBridgeError(
+                "PATH_NOT_ALLOWED",
+                f"Path is outside the allowed roots: {path}",
+                "Use files_list_allowed_roots to find an allowed base path.",
+            )
+        if not allow_missing and not (resolved.exists() or (not follow_leaf and resolved.is_symlink())):
             raise FilesBridgeError("PATH_NOT_FOUND", f"Path does not exist: {resolved}", "Choose an existing file or folder.")
         if allow_missing and not resolved.parent.exists():
             raise FilesBridgeError("PARENT_NOT_FOUND", f"Parent folder does not exist: {resolved.parent}", "Choose a destination inside an existing folder.")
-        for root in self.allowed_roots:
-            if resolved.is_relative_to(root):
-                # Hidden segments below the root are refused for destinations, as search already skips them.
-                if refuse_hidden and any(part.startswith(".") for part in resolved.relative_to(root).parts):
-                    raise FilesBridgeError(
-                        "PATH_NOT_ALLOWED",
-                        f"Destination has a hidden path segment: {resolved}",
-                        "Choose a destination without a segment that starts with a dot.",
-                    )
-                return resolved
-        raise FilesBridgeError(
-            "PATH_NOT_ALLOWED",
-            f"Path is outside the allowed roots: {resolved}",
-            "Use files_list_allowed_roots to find an allowed base path.",
-        )
+        # Hidden segments below the root are refused for destinations, as search already skips them.
+        if refuse_hidden:
+            root = next(root for root in self.allowed_roots if resolved.is_relative_to(root))
+            if any(part.startswith(".") for part in resolved.relative_to(root).parts):
+                raise FilesBridgeError(
+                    "PATH_NOT_ALLOWED",
+                    f"Destination has a hidden path segment: {resolved}",
+                    "Choose a destination without a segment that starts with a dot.",
+                )
+        return resolved
 
     def _entry(self, path: Path) -> FileEntry:
-        stat = path.stat()
+        metadata = path.lstat()
+        is_directory = stat.S_ISDIR(metadata.st_mode)
         return FileEntry(
             path=str(path),
             name=path.name or str(path),
             parent=str(path.parent),
-            is_directory=path.is_dir(),
-            size_bytes=None if path.is_dir() else stat.st_size,
-            modified_at=_iso_timestamp(stat.st_mtime),
+            is_directory=is_directory,
+            size_bytes=None if is_directory else metadata.st_size,
+            modified_at=_iso_timestamp(metadata.st_mtime),
             extension=path.suffix.lower() or None,
             tags=[],
             is_icloud=self._is_icloud_path(path),
@@ -171,8 +183,10 @@ class FilesBridge:
         directory = self._ensure_allowed(path)
         if not directory.is_dir():
             raise FilesBridgeError("NOT_A_DIRECTORY", f"Path is not a directory: {directory}", "Choose a folder path.")
-        entries = sorted(directory.iterdir(), key=lambda item: (not item.is_dir(), item.name.lower()))
-        return [self._entry(item) for item in entries]
+        # Sorted on what each entry reports about itself. Following a link here
+        # would order it by whether its target, possibly outside the roots, is a folder.
+        entries = [self._entry(item) for item in directory.iterdir()]
+        return sorted(entries, key=lambda entry: (not entry.is_directory, entry.name.lower()))
 
     def search_files(self, query: str, base_path: str | None = None, limit: int = 25) -> list[FileEntry]:
         needle = query.strip().lower()
@@ -196,11 +210,14 @@ class FilesBridge:
 
     def read_text_file(self, path: str, max_bytes: int = 100_000) -> tuple[str, bool]:
         file_path = self._ensure_allowed(path)
-        if not stat.S_ISREG(file_path.stat().st_mode):
+        if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or not 1 <= max_bytes <= 10 * 1024 * 1024:
+            raise FilesBridgeError("INVALID_INPUT", "max_bytes must be an integer between 1 and 10485760.")
+        if not file_path.is_file():
             raise FilesBridgeError("NOT_A_FILE", f"Path is not a regular file: {file_path}", "Choose a text file path.")
-        max_bytes = max(1, min(max_bytes, self._MAX_READ_BYTES))
-        with file_path.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
+        # One call never returns more than the read cap; files_read_chunk covers the rest.
+        max_bytes = min(max_bytes, self._MAX_READ_BYTES)
+        with file_path.open("rb") as stream:
+            raw = stream.read(max_bytes + 1)
         truncated = len(raw) > max_bytes
         payload = raw[:max_bytes]
         try:
@@ -383,25 +400,44 @@ class FilesBridge:
         folder.mkdir(parents=True, exist_ok=True)
         return str(folder)
 
+    @staticmethod
+    def _validate_path(path: str) -> None:
+        if "\0" in path:
+            raise FilesBridgeError("INVALID_INPUT", "Paths cannot contain embedded NUL characters.")
+
+    def _rename_without_replace(self, source: Path, destination: Path) -> None:
+        try:
+            rename_without_replacement(source, destination)
+        except ValueError as error:
+            raise FilesBridgeError("INVALID_INPUT", str(error)) from error
+        except OSError as error:
+            if error.errno == errno.EEXIST:
+                raise FilesBridgeError("PATH_ALREADY_EXISTS", f"Destination already exists: {destination}", "Choose a new destination path.") from error
+            if error.errno in {errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOSYS}:
+                raise FilesBridgeError("UNSUPPORTED_OPERATION", "This filesystem cannot safely move files without replacing a destination.") from error
+            raise FilesBridgeError("MOVE_FAILED", f"Could not move path: {error.strerror}", "Check the source and destination paths.") from error
+
+    def _ensure_not_root(self, path: Path) -> None:
+        # A root passes _ensure_allowed because it is relative to itself, so
+        # without this check a move or delete could relocate or remove a whole
+        # allowed root, or a folder that holds one when roots are nested.
+        # Paths are also compared as entries on disk: on a case-insensitive
+        # volume outer/INNER is the root outer/Inner but doesn't match it as text.
+        for root in self.allowed_roots:
+            if root.is_relative_to(path) or any(_same_entry(path, folder) for folder in (root, *root.parents)):
+                raise FilesBridgeError(
+                    "PATH_NOT_ALLOWED",
+                    f"Allowed roots and folders that contain them cannot be moved or deleted: {path}",
+                    "Move or delete items inside the root instead.",
+                )
+
     def move_path(self, source: str, destination: str) -> tuple[str, str]:
-        source_path = self._ensure_allowed(source)
-        # An allowed root, or a folder holding one, is never moved: the server would lose its own scope.
-        if any(root.is_relative_to(source_path) for root in self.allowed_roots):
-            raise FilesBridgeError(
-                "ROOT_PROTECTED",
-                f"Refusing to move an allowed root or a folder that contains one: {source_path}",
-                "Move something inside the root instead.",
-            )
-        destination_path = self._ensure_allowed(destination, allow_missing=True, refuse_hidden=True)
-        # A same-file destination is a case-only rename on a case-insensitive volume, not an overwrite.
-        if os.path.lexists(destination_path) and not os.path.samefile(source_path, destination_path):
-            raise FilesBridgeError(
-                "DESTINATION_EXISTS",
-                f"Destination already exists: {destination_path}",
-                "Choose a destination path that does not exist yet.",
-            )
-        # ponytail: check-then-rename race; use renamex_np(RENAME_EXCL) via ctypes if concurrent writers matter.
-        source_path.rename(destination_path)
+        self._validate_path(source)
+        self._validate_path(destination)
+        source_path = self._ensure_allowed(source, follow_leaf=False)
+        self._ensure_not_root(source_path)
+        destination_path = self._ensure_allowed(destination, allow_missing=True, follow_leaf=False, refuse_hidden=True)
+        self._rename_without_replace(source_path, destination_path)
         return str(source_path), str(destination_path)
 
     def _payload(self, text: str | None, content_base64: str | None) -> bytes:
@@ -488,7 +524,7 @@ class FilesBridge:
 
     def create_file(self, path: str, text: str | None = None, content_base64: str | None = None) -> str:
         payload = self._payload(text, content_base64)
-        destination = self._ensure_allowed(path, allow_missing=True, refuse_hidden=True)
+        destination = self._ensure_allowed(path, allow_missing=True, follow_leaf=False, refuse_hidden=True)
         # Exclusive create: an existing file or folder is never overwritten.
         try:
             with destination.open("xb") as handle:
@@ -517,7 +553,7 @@ class FilesBridge:
 
     def copy_path(self, source: str, destination: str) -> tuple[str, str]:
         source_path = self._ensure_allowed(source)
-        destination_path = self._ensure_allowed(destination, allow_missing=True, refuse_hidden=True)
+        destination_path = self._ensure_allowed(destination, allow_missing=True, follow_leaf=False, refuse_hidden=True)
         if source_path.is_dir():
             return self._copy_folder(source_path, destination_path)
         if not source_path.is_file():
@@ -590,15 +626,9 @@ class FilesBridge:
         return str(source_path), str(destination_path)
 
     def delete_path(self, path: str, recursive: bool = False) -> str:
-        target = self._ensure_allowed(path)
-        # An allowed root, or a folder holding one, is never deleted: the server would lose its own scope.
-        if any(root.is_relative_to(target) for root in self.allowed_roots):
-            raise FilesBridgeError(
-                "ROOT_PROTECTED",
-                f"Refusing to delete an allowed root or a folder that contains one: {target}",
-                "Delete something inside the root instead.",
-            )
-        if target.is_dir():
+        target = self._ensure_allowed(path, follow_leaf=False)
+        self._ensure_not_root(target)
+        if target.is_dir() and not target.is_symlink():
             if any(target.iterdir()):
                 if not recursive:
                     raise FilesBridgeError(
@@ -613,6 +643,14 @@ class FilesBridge:
         else:
             target.unlink()
         return str(target)
+
+
+def _same_entry(first: Path, second: Path) -> bool:
+    # lstat, so a symbolic link that points at a root stays movable.
+    try:
+        return os.path.samestat(first.lstat(), second.lstat())
+    except OSError:
+        return False
 
 
 def build_bridge() -> FilesBridge:

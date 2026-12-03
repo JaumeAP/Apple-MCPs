@@ -11,7 +11,7 @@ async def maps_open_directions_in_maps(
     origin: str | None = None,
     transport: str | None = None
 ) -> Any:
-    """Maps Open Directions In Maps
+    """Open Directions In Maps
 
     Open directions in the Apple Maps app.
 

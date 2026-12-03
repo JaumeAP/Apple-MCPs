@@ -7,12 +7,15 @@ from pathlib import Path
 from apple_mail_mcp.models import SafetyProfile
 
 SUPPORTED_TRANSPORTS = {"stdio", "streamable-http"}
+DEFAULT_SCRIPT_TIMEOUT_SECONDS = 120
+MIN_SCRIPT_TIMEOUT_SECONDS = 5
+VISIBLE_DRAFTS_ENV_VAR = "APPLE_MAIL_MCP_VISIBLE_DRAFTS"
 
 
 @dataclass(slots=True)
 class Settings:
     server_name: str = "Apple Mail MCP"
-    version: str = "1.0.5"
+    version: str = "1.1.9"
     safety_profile: SafetyProfile = SafetyProfile.SAFE_MANAGE
     transport: str = "stdio"
     host: str = "127.0.0.1"
@@ -21,6 +24,7 @@ class Settings:
     allowed_attachment_root: Path | None = None
     default_search_limit: int = 10
     visible_drafts: bool = True
+    script_timeout_seconds: int = DEFAULT_SCRIPT_TIMEOUT_SECONDS
 
 
 def _parse_bool(value: str | None, default: bool) -> bool:
@@ -38,12 +42,24 @@ def _parse_transport(value: str | None) -> str:
     return "stdio"
 
 
+def _parse_script_timeout(value: str | None) -> int:
+    if value is None:
+        return DEFAULT_SCRIPT_TIMEOUT_SECONDS
+    try:
+        parsed = int(value.strip())
+    except ValueError:
+        return DEFAULT_SCRIPT_TIMEOUT_SECONDS
+    if parsed < MIN_SCRIPT_TIMEOUT_SECONDS:
+        return DEFAULT_SCRIPT_TIMEOUT_SECONDS
+    return parsed
+
+
 def load_settings() -> Settings:
-    raw_profile = os.getenv("APPLE_MAIL_MCP_SAFETY_PROFILE", "").strip().lower() or SafetyProfile.SAFE_MANAGE.value
+    raw_profile = os.getenv("APPLE_MAIL_MCP_SAFETY_PROFILE", SafetyProfile.SAFE_MANAGE.value).strip().lower()
     try:
         safety_profile = SafetyProfile(raw_profile)
     except ValueError:
-        # Fail closed: a typo must never grant write access.
+        # Fail closed: a typo or blank value must never grant write access.
         safety_profile = SafetyProfile.SAFE_READONLY
 
     raw_port = os.getenv("APPLE_MAIL_MCP_PORT", "8000")
@@ -63,7 +79,7 @@ def load_settings() -> Settings:
 
     return Settings(
         server_name="Apple Mail MCP",
-        version="1.0.5",
+        version="1.1.9",
         safety_profile=safety_profile,
         transport=_parse_transport(os.getenv("APPLE_MAIL_MCP_TRANSPORT")),
         host=os.getenv("APPLE_MAIL_MCP_HOST", "127.0.0.1"),
@@ -71,5 +87,6 @@ def load_settings() -> Settings:
         log_level=os.getenv("APPLE_MAIL_MCP_LOG_LEVEL", "INFO").upper(),
         allowed_attachment_root=allowed_attachment_root,
         default_search_limit=default_search_limit,
-        visible_drafts=_parse_bool(os.getenv("APPLE_MAIL_MCP_VISIBLE_DRAFTS"), True),
+        visible_drafts=_parse_bool(os.getenv(VISIBLE_DRAFTS_ENV_VAR), True),
+        script_timeout_seconds=_parse_script_timeout(os.getenv("APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS")),
     )

@@ -15,7 +15,7 @@ async def messages_search_messages(
     limit: int | None = None,
     offset: int | None = None
 ) -> Any:
-    """Messages Search Messages
+    """Search Messages
 
     Search Apple Messages text history.
 

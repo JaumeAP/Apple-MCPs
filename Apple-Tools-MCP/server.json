@@ -9,14 +9,14 @@
     "id": "1194217206",
     "subfolder": "Apple-Tools-MCP"
   },
-  "version": "1.0.5",
+  "version": "1.1.9",
   "websiteUrl": "https://github.com/JonathanRReed/Apple-MCPs",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "apple-tools-mcp",
-      "version": "1.0.5",
+      "version": "1.1.9",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -90,6 +90,13 @@
           "default": "safe_manage"
         },
         {
+          "name": "APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS",
+          "description": "Comma-separated bundle ids of apps that GUI input tools (type, press keys, click, choose, menu) may send input to, for example com.apple.TextEdit,com.apple.Safari. Unset or empty disables GUI input. Terminals, script editors and automation apps are always refused.",
+          "isRequired": false,
+          "format": "string",
+          "placeholder": "com.apple.TextEdit,com.apple.Safari"
+        },
+        {
           "name": "APPLE_CONTACTS_MCP_SAFETY_MODE",
           "description": "Safety mode for the Contacts domain: safe_readonly, safe_manage, or full_access.",
           "isRequired": false,
@@ -143,6 +150,18 @@
           "isRequired": false,
           "format": "string",
           "placeholder": "~/Documents/Mail Attachments"
+        },
+        {
+          "name": "APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS",
+          "description": "Comma-separated folders shortcuts_run_shortcut may read input files from and write output to. Unset uses the Files folders.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "APPLE_MESSAGES_MCP_ALLOWED_ROOTS",
+          "description": "Comma-separated folders messages_send_attachment may send files from. Unset uses Downloads, Desktop and Documents.",
+          "isRequired": false,
+          "format": "string"
         }
       ]
     },

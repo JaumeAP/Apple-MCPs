@@ -9,7 +9,7 @@ async def system_set_dock_autohide(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Dock Autohide
+    """Set Dock Autohide
 
     Enable or disable Dock autohide.
 

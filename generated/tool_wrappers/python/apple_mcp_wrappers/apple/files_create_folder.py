@@ -9,7 +9,7 @@ async def files_create_folder(
     client: MCPToolCaller,
     path: str
 ) -> Any:
-    """Files Create Folder
+    """Create Folder
 
     Create a folder inside the allowed roots.
 

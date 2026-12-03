@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_clipboard(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Clipboard
+    """Get Clipboard
 
     Read the current text clipboard contents.
 

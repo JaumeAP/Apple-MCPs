@@ -20,11 +20,14 @@ class NotesBridgeError(Exception):
         self.suggestion = suggestion
 
 
-class AppleNotesBridge:
-    # Whole-second AppleScript epochs and clock rounding: tolerate this much
-    # before the create call started when deciding a note is the new one.
-    _CREATE_RECOVERY_SLACK_SECONDS = 2
+def _dict_items(value: object) -> list[dict[str, object]]:
+    """Return the object entries of a decoded JSON array; anything else has none."""
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, dict)]
 
+
+class AppleNotesBridge:
     def __init__(self, scripts_dir: Path, script_timeout_seconds: int = 60) -> None:
         self.scripts_dir = scripts_dir
         self.script_timeout_seconds = script_timeout_seconds
@@ -32,11 +35,11 @@ class AppleNotesBridge:
 
     def list_accounts(self) -> list[AccountInfo]:
         payload = self._run_script("list_accounts.applescript")
-        return [AccountInfo.model_validate(item) for item in payload.get("items", []) if isinstance(item, dict)]
+        return [AccountInfo.model_validate(item) for item in _dict_items(payload.get("items"))]
 
     def list_folders(self, account_name: str | None = None) -> list[FolderInfo]:
         payload = self._run_script("list_folders.applescript", account_name or "")
-        return [FolderInfo.model_validate(item) for item in payload.get("items", []) if isinstance(item, dict)]
+        return [FolderInfo.model_validate(item) for item in _dict_items(payload.get("items"))]
 
     def list_notes(
         self,
@@ -44,7 +47,7 @@ class AppleNotesBridge:
         folder_id: str | None = None,
     ) -> list[NoteSummary]:
         payload = self._run_script("list_notes.applescript", account_name or "", folder_id or "")
-        raw_notes = [item for item in payload.get("items", []) if isinstance(item, dict)]
+        raw_notes = _dict_items(payload.get("items"))
         # Native note payloads already contain their folder/account metadata.
         # Resolve incomplete payloads against one request-local snapshot, never
         # one AppleScript folder scan per note or a stale cross-request cache.
@@ -79,7 +82,6 @@ class AppleNotesBridge:
         tags: list[str] | None = None,
     ) -> NoteDetail:
         prepared_body_html = self._prepare_body_html(title, body_html) if body_html is not None else None
-        create_started = time.time()
         try:
             payload = self._run_script(
                 "create_note.applescript",
@@ -91,16 +93,13 @@ class AppleNotesBridge:
         except NotesBridgeError as exc:
             if exc.error_code != "APPLESCRIPT_TIMEOUT":
                 raise
-            # Notes can commit `make new note` and then stall in the readback,
-            # so a timeout leaves the create ambiguous. Creation is not
-            # idempotent: resolve the outcome instead of making callers guess.
-            detail = self._recover_created_note(title, folder_id, create_started)
-            if detail is None:
-                raise NotesBridgeError(
-                    "NOTE_CREATE_STATUS_UNKNOWN",
-                    f"The create-note AppleScript timed out after {self.script_timeout_seconds} seconds and the outcome could not be verified: a note titled '{title}' may or may not exist in folder '{folder_id}'.",
-                    "Do not retry blindly. List notes in the target folder and check for the title before creating again.",
-                ) from exc
+            # A title and timestamp cannot prove which operation created a note.
+            # Do not adopt a matching note or apply body/tags after an ambiguous create.
+            raise NotesBridgeError(
+                "NOTE_CREATE_STATUS_UNKNOWN",
+                f"The create-note AppleScript timed out after {self.script_timeout_seconds} seconds and the outcome could not be verified: a note titled '{title}' may or may not exist in folder '{folder_id}'.",
+                "Do not retry blindly. Inspect the target folder and verify the note before updating or creating again.",
+            ) from exc
         else:
             raw_note = payload.get("note")
             if not isinstance(raw_note, dict):
@@ -149,11 +148,11 @@ class AppleNotesBridge:
         # know the note is new (create) skip the extra read.
         if check_attachments and (title is not None or body_html is not None or tags):
             current = self.get_note(note_id)
-            if current.attachments:
+            if current.attachments or current.attachment_count:
                 raise NotesBridgeError(
                     "NOTE_HAS_ATTACHMENTS",
-                    f"Note '{note_id}' has {len(current.attachments)} attachment(s); changing its title, body or tags rewrites the whole body and would lose them.",
-                    "Edit this note in Notes.app directly; moving it to another folder is still supported.",
+                    "Changing this note's title, body, or tags would rewrite its body and could lose attachments.",
+                    "Edit its content in Notes.app. Moving the note to another folder is still supported.",
                 )
         prepared_body_html = body_html
         if title is not None:
@@ -185,10 +184,10 @@ class AppleNotesBridge:
         # Notes' AppleScript has no true append: the whole body is rewritten
         # with `set body`, which would drop attachments. Refuse those notes.
         current = self.get_note(note_id)
-        if current.attachments:
+        if current.attachments or current.attachment_count:
             raise NotesBridgeError(
                 "NOTE_HAS_ATTACHMENTS",
-                f"Note '{note_id}' has {len(current.attachments)} attachment(s); appending rewrites the whole body and would lose them.",
+                f"Note '{note_id}' has attachment(s); appending rewrites the whole body and would lose them.",
                 "Append to this note in Notes.app directly, or create a new note instead.",
             )
         existing_html = current.body_html or self._html_from_plaintext(current.plaintext)
@@ -228,7 +227,7 @@ class AppleNotesBridge:
         # because the attachment guard would then let `set body` drop them.
         if not payload.get("found", True):
             raise NotesBridgeError("NOTE_NOT_FOUND", f"No note matched '{note_id}'.", "List notes first to discover valid ids.")
-        return [AttachmentInfo.model_validate(item) for item in payload.get("items", []) if isinstance(item, dict)]
+        return [AttachmentInfo.model_validate(item) for item in _dict_items(payload.get("items"))]
 
     def search_notes(
         self,
@@ -255,32 +254,6 @@ class AppleNotesBridge:
         matched.sort(key=lambda item: item.modified_epoch or 0, reverse=True)
         # None returns every match, so callers can filter before capping.
         return matched if limit is None else matched[: max(1, min(limit, 100))]
-
-    def _recover_created_note(self, title: str, folder_id: str, create_started: float) -> NoteDetail | None:
-        # Only claim recovery when exactly one note in the target folder has
-        # the exact title and a known creation time no earlier than the create
-        # call. A stale match, or one with an unknown date (epoch 0), may be a
-        # pre-existing note; adopting it would let the follow-up update
-        # overwrite the user's content.
-        try:
-            candidates = [note for note in self.list_notes(folder_id=folder_id) if note.title == title]
-        except NotesBridgeError:
-            return None
-        if len(candidates) != 1:
-            return None
-        candidate = candidates[0]
-        created_epoch = candidate.created_epoch or 0
-        if created_epoch <= 0:
-            return None
-        # date_to_epoch counts from local midnight 1970-01-01, so it runs
-        # ahead of UTC by the local offset; convert before comparing.
-        created_utc = created_epoch - time.localtime(create_started).tm_gmtoff
-        if created_utc < create_started - self._CREATE_RECOVERY_SLACK_SECONDS:
-            return None
-        try:
-            return self.get_note(candidate.note_id)
-        except NotesBridgeError:
-            return None
 
     def _run_script(self, script_name: str, *args: str) -> dict[str, object]:
         script_path = self.scripts_dir / script_name
@@ -342,7 +315,7 @@ class AppleNotesBridge:
         plaintext = self._optional_text(raw_note.get("plaintext")) or ""
         body_html = self._resolved_body_html(raw_note, body_html_override=body_html_override)
         tags = self._derive_tags(plaintext)
-        attachment_count = int(raw_note.get("attachment_count", 0) or 0)
+        attachment_count = self._optional_int(raw_note.get("attachment_count")) or 0
         folder_id = self._optional_text(raw_note.get("folder_id")) or ""
         account_name = self._optional_text(raw_note.get("account_name")) or ""
         account_id = self._optional_text(raw_note.get("account_id")) or ""
@@ -372,7 +345,7 @@ class AppleNotesBridge:
 
     def _normalize_detail(self, raw_note: dict[str, object], *, body_html_override: str | None = None) -> NoteDetail:
         summary = self._normalize_summary(raw_note, body_html_override=body_html_override)
-        attachments = [AttachmentInfo.model_validate(item) for item in raw_note.get("attachments", []) if isinstance(item, dict)]
+        attachments = [AttachmentInfo.model_validate(item) for item in _dict_items(raw_note.get("attachments"))]
         return NoteDetail(
             **summary.model_dump(),
             body_html=self._resolved_body_html(raw_note, body_html_override=body_html_override),
@@ -394,7 +367,7 @@ class AppleNotesBridge:
         return text or None
 
     def _optional_int(self, value: object) -> int | None:
-        if value is None:
+        if not isinstance(value, (int, float, str)):
             return None
         try:
             return int(value)

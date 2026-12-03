@@ -9,7 +9,7 @@ async def notes_list_attachments(
     client: MCPToolCaller,
     note_id: str
 ) -> Any:
-    """Notes List Attachments
+    """List Note Attachments
 
     List attachments for a note.
 

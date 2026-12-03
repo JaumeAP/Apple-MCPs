@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_accessibility_settings(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Accessibility Settings
+    """Get Accessibility Settings
 
     Read common macOS accessibility settings such as reduce motion and increase contrast.
 

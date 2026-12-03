@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_finder_settings(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Finder Settings
+    """Get Finder Settings
 
     Read common macOS Finder settings such as path bar, status bar, and preferred view style.
 

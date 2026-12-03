@@ -1,10 +1,10 @@
 from __future__ import annotations
 
+import logging
 from typing import Any
 
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp_types.version import MODERN_PROTOCOL_VERSIONS
-
-CANONICAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 # Exactly Foundation's CharacterSet.whitespacesAndNewlines (enumerated with
 # swiftc on macOS 26). It differs from str.strip(): it trims U+200B and keeps
@@ -39,17 +39,45 @@ def clear_if_blank(value: str | None) -> str | None:
     return value
 
 
-def require_loopback_host(host: str) -> str:
-    """Return a canonical loopback HTTP host or reject it.
+def python_log_level(value: str | None) -> int:
+    """Map a LOG_LEVEL setting to a logging level; unknown names fall back to INFO.
 
-    Only the spellings the MCP SDK recognises for its DNS-rebinding guard are
-    accepted; other loopback forms (127.1, ::ffff:127.0.0.1, ...) would bind
-    locally but silently disable that guard.
+    Only real level names count. ``getattr(logging, value)`` would also accept
+    module attributes such as ``BASIC_FORMAT`` and crash ``basicConfig``.
+    """
+    return logging.getLevelNamesMapping().get((value or "").strip().upper(), logging.INFO)
+
+
+def require_loopback_host(host: str) -> str:
+    """Return a normalized loopback HTTP host or reject anything else.
+
+    Only ``127.0.0.1``, ``::1`` and ``localhost`` are accepted, not other
+    loopback addresses or other spellings of these.
     """
     normalized = host.strip().lower()
     if normalized not in CANONICAL_LOOPBACK_HOSTS:
         raise ValueError(f"Streamable HTTP host must be a loopback address (127.0.0.1, ::1 or localhost), got {host!r}")
     return normalized
+
+
+CANONICAL_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_STANDARD_LOOPBACK_NAMES = ("127.0.0.1", "localhost", "[::1]")
+
+
+def loopback_transport_security(host: str) -> TransportSecuritySettings:
+    """Host and Origin checks for a server bound to ``host``.
+
+    A foreign Host or Origin is what DNS rebinding needs, so the checks are
+    always on, whatever the SDK would decide from the host's spelling.
+    """
+    require_loopback_host(host)
+    names = _STANDARD_LOOPBACK_NAMES
+    return TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        # With and without a port: a client on port 80 sends the bare name.
+        allowed_hosts=[entry for name in names for entry in (name, f"{name}:*")],
+        allowed_origins=[entry for name in names for entry in (f"http://{name}", f"http://{name}:*")],
+    )
 
 
 def _uses_modern_subscriptions(ctx: Any) -> bool:

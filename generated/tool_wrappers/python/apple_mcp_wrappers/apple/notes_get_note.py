@@ -9,7 +9,7 @@ async def notes_get_note(
     client: MCPToolCaller,
     note_id: str
 ) -> Any:
-    """Notes Get Note
+    """Get Note
 
     Fetch full details for an Apple Notes note by note_id.
 

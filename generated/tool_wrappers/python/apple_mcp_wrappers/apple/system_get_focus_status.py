@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_focus_status(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Focus Status
+    """Get Focus Status
 
     Return truthful Focus support metadata and the best available current Focus state.
 

@@ -10,7 +10,7 @@ async def notes_move_note(
     note_id: str,
     folder_id: str
 ) -> Any:
-    """Notes Move Note
+    """Move Note
 
     Move a note to a different folder.
 

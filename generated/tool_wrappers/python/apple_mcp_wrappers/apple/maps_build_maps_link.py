@@ -11,7 +11,7 @@ async def maps_build_maps_link(
     origin: str | None = None,
     transport: str | None = None
 ) -> Any:
-    """Maps Build Maps Link
+    """Build Maps Link
 
     Build an Apple Maps URL for a destination or route.
 
