@@ -31,6 +31,13 @@ class ContactSummary(BaseModel):
     emails: list[ContactMethod] = Field(default_factory=list)
 
 
+class HandleLookupResponse(BaseModel):
+    """Owners of Messages handles, keyed by the handle as given. Unresolved handles are absent."""
+
+    ok: Literal[True] = True
+    contacts: dict[str, ContactSummary] = Field(default_factory=dict)
+
+
 class ContactDetail(ContactSummary):
     note: str = ""
 
@@ -40,11 +47,16 @@ class HealthResponse(BaseModel):
     server_name: str
     version: str
     safety_mode: str
+    safety_mode_warning: str | None = Field(default=None, description="Set when the configured safety value was invalid or blank and the server fell back to a safer mode")
     transport: str = "stdio"
     capabilities: list[str]
     contacts_accessible: bool
+    permission_status: Literal["unknown", "authorized", "denied", "failed"] = "unknown"
+    permission_error_code: str | None = None
     permission_error: str | None = None
     permission_suggestion: str | None = None
+    # The app macOS checks for Contacts access: the app running this server, or the helper itself.
+    permission_client: str | None = None
 
 
 class ContactListResponse(BaseModel):

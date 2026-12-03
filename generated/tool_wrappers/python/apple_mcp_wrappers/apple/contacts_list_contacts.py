@@ -10,7 +10,7 @@ async def contacts_list_contacts(
     limit: int | None = None,
     offset: int | None = None
 ) -> Any:
-    """Contacts List Contacts
+    """List Contacts
 
     List Apple Contacts entries.
 

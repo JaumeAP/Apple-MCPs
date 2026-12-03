@@ -9,14 +9,14 @@
     "id": "1194217206",
     "subfolder": "AppleMail-MCP"
   },
-  "version": "1.0.5",
+  "version": "1.1.8",
   "websiteUrl": "https://github.com/JonathanRReed/Apple-MCPs",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "apple-mcp-mail",
-      "version": "1.0.5",
+      "version": "1.1.8",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
@@ -42,7 +42,7 @@
         },
         {
           "name": "APPLE_MAIL_MCP_VISIBLE_DRAFTS",
-          "description": "Whether compose tools open visible draft windows in Mail.app.",
+          "description": "Whether drafts stay open in a Mail window. false saves them to the Drafts mailbox and leaves no window open.",
           "isRequired": false,
           "format": "boolean",
           "default": "true"

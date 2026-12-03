@@ -38,7 +38,8 @@ on joinRecipientAddresses(recipientItems, separatorValue)
     set addresses to {}
     repeat with recipientItem in recipientItems
         try
-            set end of addresses to my sanitizeText(address of recipientItem)
+            tell application "Mail" to set recipientAddress to address of recipientItem
+            set end of addresses to my sanitizeText(recipientAddress)
         end try
     end repeat
     return my joinText(addresses, separatorValue)
@@ -93,7 +94,7 @@ on run argv
         try
             set targetMessage to (get first message of sourceMailbox whose id is numericMessageId)
         on error errorMessage number errorNumber
-            if errorNumber is -1728 then error "MESSAGE_NOT_FOUND"
+            if errorNumber is in {-1728, -1719} then error "MESSAGE_NOT_FOUND"
             error errorMessage number errorNumber
         end try
         if (id of targetMessage) is not numericMessageId then error "MESSAGE_ID_MISMATCH"

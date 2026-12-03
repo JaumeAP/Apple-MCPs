@@ -81,7 +81,7 @@ This builds one uv workspace environment with the unified entrypoint at `.venv/b
       "command": "uvx",
       "args": ["apple-tools-mcp"],
       "env": {
-        "APPLE_MAIL_MCP_SAFETY_PROFILE": "full_access",
+        "APPLE_MAIL_MCP_SAFETY_PROFILE": "safe_manage",
         "APPLE_CALENDAR_MCP_SAFETY_MODE": "safe_manage",
         "APPLE_REMINDERS_MCP_SAFETY_MODE": "safe_manage",
         "APPLE_FILES_MCP_ALLOWED_ROOTS": "/Users/you/Desktop,/Users/you/Documents,/Users/you/Downloads,/Users/you/Library/Mobile Documents/com~apple~CloudDocs",
@@ -97,6 +97,8 @@ This builds one uv workspace environment with the unified entrypoint at `.venv/b
 }
 ```
 
+These values are the defaults for `uvx` and `pip` installs, so you only need the lines you want to change. With these values, nothing that sends mail (new messages, replies, forwards) is allowed. To let the assistant send email itself, set `APPLE_MAIL_MCP_SAFETY_PROFILE` to `full_access`. The Claude Desktop bundle defaults Mail to `full_access`, as earlier bundles did; change it under Settings > Extensions > Apple Tools > Configure. Restart the client after changing `env`.
+
 Running from a clone instead? Use `/path/to/Apple-MCPs/Apple-Tools-MCP/start.sh` as the command with empty `args`.
 
 </details>
@@ -105,8 +107,10 @@ Running from a clone instead? Use `/path/to/Apple-MCPs/Apple-Tools-MCP/start.sh`
 <summary>Claude Code example</summary>
 
 ```bash
-claude mcp add --transport stdio --scope project apple-tools -- uvx apple-tools-mcp
+claude mcp add --transport stdio --scope user apple-tools -- uvx apple-tools-mcp
 ```
+
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
 
 </details>
 
@@ -128,6 +132,7 @@ claude mcp add --transport stdio --scope project apple-tools -- uvx apple-tools-
 - Mail thread tools: get, reply, archive
 - Contacts mutation: create, update, delete with labeled methods
 - Calendar and Messages permission diagnostics
+- Contacts names on Messages: participants and senders carry `display_name` / `contact_id` when Contacts access is already granted, and every Messages response says why names are missing in `contact_names_status` (`ok`, `permission_denied`, `unavailable`). Only exact owners are named; a number in a different area code never borrows a contact's name.
 - Launch and recovery: `apple_health`, `apple_permission_guide`, `apple_recheck_permissions`
 
 ## Assistant Defaults
@@ -143,11 +148,19 @@ Apple-Tools-MCP can persist a lightweight assistant state file with defaults for
 - preferred message target type, `phone`, `email`, or `auto`
 - per-contact preferred channel and target overrides for specific people
 
-Detect and persist sensible defaults with `apple_detect_defaults`, inspect them with `apple_get_preferences`, and override them with `apple_update_preferences`.
+`apple_detect_defaults()` returns saved preferences with `probe_status: "not_probed"` and does not write the state file. To discover and persist missing targets, call `apple_detect_defaults(probe_apps=true)` after the user requests that discovery. This explicit probe may open Mail or Notes and request macOS permissions. The tool advertises that it can write preferences. Use `apple_get_preferences` to inspect defaults and `apple_update_preferences` to set them directly.
+
+`apple_health`, `apple_recheck_permissions`, `apple_overview`, and `apple://overview` do not send Apple Events to apps or request new permissions. Overview keeps its resource keys but returns `ok: false` and `status: "not_probed"` for permission-sensitive app data. Read the named domain resource or tool when the user requests that data. Recent-file scans are also deferred because protected folders can require permission. Shortcuts library enumeration is also deferred. Its explicit `shortcuts://all` resource can run several CLI commands with a default 300-second timeout per command. Maps availability metadata remains included. Explicit app operations retain their permission checks and may launch the requested app.
+
+When a reminder or note operation needs a missing destination, it discovers defaults only for that domain.
 
 By default the state file is stored at `~/.apple-tools-mcp/preferences.json`. Override it with `APPLE_AGENT_MCP_STATE_FILE`.
 
 Apple-Tools-MCP also stores recent assistant actions in `~/.apple-tools-mcp/actions.json` so the unified server can expose audit history and undo for reversible operations.
+
+Archive, reminder, note, and Mail follow-up previews leave saved preferences and action history unchanged, including when defaults must be discovered or a destination cannot be resolved. An explicit reminder-list or notes-folder ID uses its saved label only when it matches the default; other IDs appear directly in the preview.
+
+Archive discovery stays within the selected account. An explicit account override does not reuse another account's saved archive mailbox or replace saved defaults. If that account has no discoverable archive, pass its mailbox explicitly.
 
 ## How to Work With It
 
@@ -162,7 +175,7 @@ Apple-Tools-MCP also stores recent assistant actions in `~/.apple-tools-mcp/acti
 - Treat Focus support as truthful best-effort. Use it when available, and do not invent a current Focus mode if the MCP reports unsupported on the local setup.
 - Use `apple_update_system_setting` for macOS preference changes and `apple_control_frontmost_app` only when a native app-domain tool cannot complete the task.
 - Prefer explicit System settings tools over generic GUI automation when the request is really a macOS preference change.
-- Use GUI fallback tools only when the native domain MCP cannot complete the task and the client has granted Accessibility access.
+- Use GUI fallback tools only when the native domain MCP cannot complete the task and the client has granted Accessibility access. Name the target app with `application` or `bundle_id`; it must be listed in `APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS` (see [GUI input](#gui-input)).
 - Use native Maps MCP tools for maps search and directions. Do not substitute shell, web, or external map providers when validating supported Maps behavior.
 - Use Shortcuts as the explicit bridge when native domain support is missing, rather than ad hoc shell or GUI work.
 - Use the dedicated digest folder helpers before saving daily or weekly briefings into Notes.
@@ -175,10 +188,12 @@ Apple-Tools-MCP also stores recent assistant actions in `~/.apple-tools-mcp/acti
 - Mail needs Automation access to Mail
 - Calendar needs Calendar access
 - Reminders needs Reminders access
-- Messages needs Automation access to Messages, plus Full Disk Access for history
+- Messages needs Automation access to Messages, plus Full Disk Access for history and reliable file sending
 - Contacts needs Contacts access
+- Contacts names on Messages responses need an explicit Contacts tool to run first (it builds the Contacts helper and asks for access); Messages reads never build the helper or ask for access, they report `contact_names_status` instead
 - Notes needs Automation access to Notes
-- Shortcuts usually works without a separate privacy prompt
+- Shortcuts usually works without a separate privacy prompt; it reads input files and writes run output only inside `APPLE_FILES_MCP_ALLOWED_ROOTS` unless `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` is set
+- Messages sends attachments only from inside `APPLE_FILES_MCP_ALLOWED_ROOTS` unless `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` is set
 - Files access is controlled by `APPLE_FILES_MCP_ALLOWED_ROOTS`, not by a macOS privacy prompt
 - System actions may trigger System Events, Accessibility, or automation prompts depending on the host app
 - Focus status is best-effort and truthful on unsigned local installs
@@ -223,12 +238,12 @@ The briefing and triage tools (`apple_generate_daily_briefing`, `apple_generate_
 
 ## Launch Docs
 
-- [Golden Workflows](../docs/launch/golden-workflows.md)
-- [Failure Modes](../docs/launch/failure-modes.md)
-- [Compatibility and Version Pinning](../docs/launch/compatibility.md)
-- [Code Mode](../docs/code-mode.md)
-- [Demo Script](../docs/launch/demo-script.md)
-- [Checklist Template Prompt](../docs/launch/prompts/checklist-template.md)
+- [Golden Workflows](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/launch/golden-workflows.md)
+- [Failure Modes](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/launch/failure-modes.md)
+- [Compatibility and Version Pinning](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/launch/compatibility.md)
+- [Code Mode](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/code-mode.md)
+- [Demo Script](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/launch/demo-script.md)
+- [Checklist Template Prompt](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/launch/prompts/checklist-template.md)
 
 ### Inspector CLI smoke check
 
@@ -317,6 +332,7 @@ bash scripts/inspector_smoke.sh
   - Multiple Notes folders exist across accounts. Pick one default.
   - Files access is limited to APPLE_FILES_MCP_ALLOWED_ROOTS.
   - Some System actions depend on host app automation approval.
+  - GUI input needs application or bundle_id, and the app must be in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS. Terminals and script editors are always refused.
   - Maps search and directions depend on the local Swift helper and Xcode command line tools.
 </known_gotchas>
 </apple_tools>
@@ -324,16 +340,25 @@ bash scripts/inspector_smoke.sh
 
 ## Related Servers
 
-- [Apple Files MCP](../AppleFiles-MCP/README.md)
-- [Apple System MCP](../AppleSystem-MCP/README.md)
-- [Apple Maps MCP](../AppleMaps-MCP/README.md)
-- [Apple Mail MCP](../AppleMail-MCP/README.md)
-- [Apple Calendar](../Apple-Calendar-MCP/README.md)
-- [Apple Reminders MCP](../AppleReminders-MCP/README.md)
-- [Apple Messages MCP](../AppleMessages-MCP/README.md)
-- [Apple Contacts MCP](../AppleContacts-MCP/README.md)
-- [Apple Notes MCP](../AppleNotes-MCP/README.md)
-- [Apple Shortcuts MCP](../AppleShortcuts-MCP/README.md)
+- [Apple Files MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleFiles-MCP/README.md)
+- [Apple System MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleSystem-MCP/README.md)
+- [Apple Maps MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleMaps-MCP/README.md)
+- [Apple Mail MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleMail-MCP/README.md)
+- [Apple Calendar](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Calendar-MCP/README.md)
+- [Apple Reminders MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleReminders-MCP/README.md)
+- [Apple Messages MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleMessages-MCP/README.md)
+- [Apple Contacts MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleContacts-MCP/README.md)
+- [Apple Notes MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleNotes-MCP/README.md)
+- [Apple Shortcuts MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/AppleShortcuts-MCP/README.md)
+
+## GUI input
+
+`apple_control_frontmost_app` and the delegated `system_gui_*` input tools send input only to apps listed in `APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS`. It is empty by default, so GUI input is off until you set it. Listing menu bar items (`list_menu_bar_items`) only reads and needs no allowlist.
+
+- Format: comma-separated bundle ids, for example `com.apple.TextEdit,com.apple.Safari`. To find an app's bundle id, run `osascript -e 'id of app "TextEdit"'`.
+- Where to set it: the `env` block of this server in your MCP client config, for example `"APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS": "com.apple.TextEdit,com.apple.Safari"`. In Claude Desktop, open Settings > Extensions, configure Apple Tools and fill in "Apps that accept GUI input". Restart the client afterwards.
+- `application` or `bundle_id` is required for every input action (`click_menu_path`, `press_keys`, `type_text`, `click_button`, `choose_popup_value`). Input is never sent to whatever app happens to be frontmost.
+- Terminals, script editors and automation apps (Terminal, iTerm2, Ghostty, Warp, Script Editor, Automator, Shortcuts, Xcode, VS Code, Cursor, JetBrains IDEs, Raycast, Alfred and similar) are always refused, even if allow-listed.
 
 ## Mail attachments
 
@@ -341,3 +366,7 @@ Set `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` to a dedicated directory before
 attaching local files to a draft or outgoing message. Attachments are disabled
 when this variable is unset. The same directory restriction applies to the
 standalone Mail server and the unified Apple Tools server.
+
+Select a calendar by its displayed name and source in `calendar_list_calendars`, then pass its returned `calendar_id` unchanged. Re-list calendars after changing Calendar permissions and restarting the MCP server. For full alarm edits, list events with a native calendar ID and use the returned native event ID; existing `applescript::` IDs continue to use automation. See [Selecting calendar and event identifiers](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Calendar-MCP/README.md#selecting-calendar-and-event-identifiers).
+
+Calendar alarm edits follow the standalone server contract: full editing and combined explicit-alarm/field updates require native EventKit. In the automation fallback, omit alarms for ordinary field edits. Alarm-only initial alerts and empty-list no-ops require every alert collection to be readable and empty. Failed insertion or an interrupted mutation can have an unknown outcome; inspect the event before retrying. See [Calendar alarm support](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Calendar-MCP/README.md).

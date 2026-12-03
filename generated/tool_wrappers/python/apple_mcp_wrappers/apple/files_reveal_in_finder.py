@@ -9,7 +9,7 @@ async def files_reveal_in_finder(
     client: MCPToolCaller,
     path: str
 ) -> Any:
-    """Files Reveal In Finder
+    """Reveal In Finder
 
     Reveal a file or folder in Finder. Requires safe_manage or full_access safety mode.
 

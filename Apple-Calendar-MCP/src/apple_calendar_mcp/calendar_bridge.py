@@ -1,15 +1,15 @@
 import json
-import os
-import plistlib
+import re
 import subprocess
-import uuid
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, time
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar, NamedTuple
 from urllib.parse import unquote
 
+from apple_calendar_mcp.alarm_validation import validate_alarms
 from apple_calendar_mcp.models import CalendarInfo, EventDetail, EventSummary
+from apple_mcp_common.native import HelperBundle, NativeHelperError, ensure_helper_bundle, helper_bundle_executable
 from apple_mcp_common.runtime import clear_if_blank
 
 
@@ -21,21 +21,120 @@ class CalendarBridgeError(Exception):
         self.suggestion = suggestion
 
 
+class EventDeletion(NamedTuple):
+    deleted: bool
+    scope: str | None = None
+    occurrence_start: str | None = None
+
+
+def _scope_request(scope: str | None, occurrence_start_iso: str | None) -> dict[str, object]:
+    request: dict[str, object] = {}
+    if scope is not None:
+        request["scope"] = scope
+    if occurrence_start_iso is not None:
+        request["occurrence_start"] = occurrence_start_iso
+    return request
+
+
+def _automation_scope_error() -> CalendarBridgeError:
+    return CalendarBridgeError(
+        "UNSUPPORTED_OPERATION",
+        "This event repeats, and choosing which occurrences to change needs native EventKit access; Calendar automation cannot do it. Nothing was changed.",
+        "Grant full Calendar access, list the events again, and retry with the returned native event_id.",
+    )
+
+
+_DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def inclusive_recurrence_end(recurrence: dict[str, object]) -> dict[str, object]:
+    """Make a date-only recurrence end_date cover that whole local day.
+
+    Calendar.app's "End on" date is inclusive, but EventKit ends a rule at the
+    exact instant it is given, so a bare yyyy-MM-dd (local midnight) dropped the
+    occurrence on the end date itself. Timestamps pass through unchanged.
+    """
+    end_date = recurrence.get("end_date")
+    text = end_date.strip() if isinstance(end_date, str) else ""
+    if not _DATE_ONLY.fullmatch(text):
+        return recurrence
+    try:
+        day = date.fromisoformat(text)
+    except ValueError:  # e.g. 2026-13-45: left for the helper to reject
+        return recurrence
+    return {**recurrence, "end_date": datetime.combine(day, time(23, 59, 59)).astimezone().isoformat()}
+
+
+def _normalized_title(value: str) -> str:
+    return " ".join(value.split()).casefold()
+
+
+def match_calendar(calendars: Sequence[CalendarInfo], requested: str) -> CalendarInfo:
+    """Select one calendar by exact identifier, then by a unique title.
+
+    Exact titles win over case- and whitespace-insensitive matches. Several
+    matches are ambiguous because titles repeat across accounts.
+    """
+    for calendar in calendars:
+        if calendar.calendar_id == requested:
+            return calendar
+    matches = [calendar for calendar in calendars if calendar.name == requested] or [
+        calendar for calendar in calendars if _normalized_title(calendar.name) == _normalized_title(requested)
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    if matches:
+        candidates = "; ".join(
+            f"'{calendar.name}' (source: {calendar.source_title or 'unknown'}, calendar_id: {calendar.calendar_id}, "
+            f"{'writable' if calendar.writable else 'read-only'})"
+            for calendar in matches
+        )
+        raise CalendarBridgeError(
+            "AMBIGUOUS_CALENDAR",
+            f"Calendar name '{requested}' matches {len(matches)} calendars: {candidates}.",
+            "Pass the calendar_id of the intended calendar from calendar_list_calendars.",
+        )
+    raise CalendarBridgeError(
+        "CALENDAR_NOT_FOUND",
+        f"No calendar has the identifier or name '{requested}'.",
+        "Call calendar_list_calendars and pass the returned calendar_id unchanged.",
+    )
+
+
+# A bare CLI Mach-O has no CFBundleIdentifier, so when EventKit needs a real (non-cached)
+# resync it can't attribute the request to us and routes it through Calendar.app instead,
+# which brings Calendar.app to the foreground. Real bundle identity stops that. The usage
+# descriptions and stable signature also let macOS prompt for, and remember, the helper
+# itself when the app hosting this server has no Calendar access (see apple_pim_bridge.swift).
+CALENDAR_HELPER_BUNDLE = HelperBundle(
+    executable="apple-calendar-pim-bridge",
+    display_name="Apple Calendar MCP Helper",
+    bundle_identifier="io.github.jonathanrreed.apple-mcps.calendar-pim-bridge",
+    usage_descriptions={
+        "NSCalendarsUsageDescription": "Apple Calendar MCP reads and changes calendar events when your AI assistant asks it to.",
+        "NSCalendarsFullAccessUsageDescription": "Apple Calendar MCP reads and changes calendar events when your AI assistant asks it to.",
+        "NSRemindersUsageDescription": "Apple Calendar MCP reads and changes reminders when your AI assistant asks it to.",
+        "NSRemindersFullAccessUsageDescription": "Apple Calendar MCP reads and changes reminders when your AI assistant asks it to.",
+    },
+)
+
+
 class CalendarBridge:
     _JXA_TIMEOUT_SECONDS = 30
     _HELPER_TIMEOUT_SECONDS = 60
-    _COMPILE_TIMEOUT_SECONDS = 300
     # A timeout leaves the outcome of these commands unknown.
     _MUTATING_COMMANDS = frozenset({"create-calendar-event", "update-calendar-event", "delete-calendar-event"})
     # Shared by every bridge instance in this process (one per tool call).
     _COMPILE_FAILURES: ClassVar[dict[Path, CalendarBridgeError]] = {}
 
-    def __init__(self, helper_source: Path, helper_binary: Path) -> None:
+    def __init__(self, helper_source: Path, helper_build_dir: Path) -> None:
         self.helper_source = helper_source
-        self.helper_binary = helper_binary
+        self.helper_build_dir = helper_build_dir
+        self.helper_binary: Path | None = None
 
     def helper_available(self) -> tuple[bool, bool]:
-        return self.helper_source.exists(), self.helper_binary.exists()
+        source_available = self.helper_source.exists()
+        return source_available, source_available and helper_bundle_executable(self.helper_source, self.helper_build_dir, CALENDAR_HELPER_BUNDLE).is_file()
 
     def list_calendars(self) -> list[CalendarInfo]:
         if self._helper_read_blocked():
@@ -47,7 +146,12 @@ class CalendarBridge:
                 if not self._should_use_read_fallback(exc):
                     raise
                 payload = self._fallback_list_calendars()
+        return self._calendar_infos(payload)
+
+    def _calendar_infos(self, payload: dict[str, object]) -> list[CalendarInfo]:
         calendars = payload.get("items", [])
+        if not isinstance(calendars, list):
+            return []
         return [
             CalendarInfo(
                 calendar_id=str(item.get("calendar_id", "")),
@@ -60,7 +164,7 @@ class CalendarBridge:
             if isinstance(item, dict)
         ]
 
-    def calendar_access_status(self) -> dict[str, object]:
+    def calendar_access_status(self) -> dict[str, Any]:
         return self._run_helper("calendar-access-status")
 
     def list_events(self, start_iso: str, end_iso: str, calendar_id: str | None = None, limit: int = 100) -> list[EventSummary]:
@@ -288,6 +392,7 @@ class CalendarBridge:
         location: str | None = None,
         all_day: bool = False,
         recurrence: dict[str, object] | None = None,
+        alarms: list[dict[str, object]] | None = None,
     ) -> EventDetail:
         notes = clear_if_blank(notes)
         location = clear_if_blank(location)
@@ -301,7 +406,11 @@ class CalendarBridge:
             "all_day": all_day,
         }
         if recurrence is not None:
-            request["recurrence"] = recurrence
+            request["recurrence"] = inclusive_recurrence_end(recurrence)
+        alarms = validate_alarms(alarms)
+        if alarms is not None:
+            request["alarms"] = alarms
+        request["calendar_id"] = self._native_write_calendar_id(calendar_id)
         try:
             payload = self._run_helper("create-calendar-event", json.dumps(request))
         except CalendarBridgeError as exc:
@@ -318,6 +427,7 @@ class CalendarBridge:
                 notes=notes,
                 location=location,
                 all_day=all_day,
+                alarms=alarms,
             )
         return self._normalize_detail(payload)
 
@@ -333,6 +443,9 @@ class CalendarBridge:
         location: str | None = None,
         all_day: bool | None = None,
         recurrence: dict[str, object] | None = None,
+        alarms: list[dict[str, object]] | None = None,
+        scope: str | None = None,
+        occurrence_start_iso: str | None = None,
     ) -> EventDetail:
         # An empty string clears these fields, and None means "no change". A
         # blank value is sent as the explicit empty string so the native helper
@@ -355,19 +468,32 @@ class CalendarBridge:
         if all_day is not None:
             request["all_day"] = all_day
         if recurrence is not None:
-            request["recurrence"] = recurrence
+            request["recurrence"] = inclusive_recurrence_end(recurrence)
+        alarms = validate_alarms(alarms)
+        if alarms is not None:
+            request["alarms"] = alarms
+        request.update(_scope_request(scope, occurrence_start_iso))
         if self._is_jxa_token(event_id):
             if recurrence is not None:
                 raise CalendarBridgeError("UNSUPPORTED_OPERATION", "Automation cannot apply recurrence.", None)
             return self._normalize_detail(self._fallback_update_event(
                 event_id, title=title, calendar_id=calendar_id, start_iso=start_iso, end_iso=end_iso,
-                notes=notes, location=location, all_day=all_day,
+                notes=notes, location=location, all_day=all_day, alarms=alarms, scoped=scope is not None,
             ))
+        if calendar_id is not None:
+            request["calendar_id"] = self._native_write_calendar_id(calendar_id)
         try:
             payload = self._run_helper("update-calendar-event", event_id, json.dumps(request))
         except CalendarBridgeError as exc:
             if not self._should_use_fallback(exc, event_id):
                 raise
+            if recurrence is not None:
+                # Automation can't write a recurrence rule. Falling back without
+                # it would report success for a change that was never made.
+                raise CalendarBridgeError(
+                    "UNSUPPORTED_OPERATION", "Native Calendar access failed and automation cannot apply recurrence, so the update was not made through automation.",
+                    "Grant full Calendar access, list the events again, and retry with the returned native event_id.",
+                ) from exc
             payload = self._fallback_update_event(
                 event_id,
                 title=title,
@@ -377,25 +503,61 @@ class CalendarBridge:
                 notes=notes,
                 location=location,
                 all_day=all_day,
+                alarms=alarms,
+                scoped=scope is not None,
             )
         return self._normalize_detail(payload)
 
-    def delete_event(self, event_id: str) -> bool:
+    def delete_event(
+        self, event_id: str, *, scope: str | None = None, occurrence_start_iso: str | None = None,
+    ) -> EventDeletion:
         if self._is_jxa_token(event_id):
-            return bool(self._fallback_delete_event(event_id).get("deleted", False))
+            return EventDeletion(bool(self._fallback_delete_event(event_id, scoped=scope is not None).get("deleted", False)))
         try:
-            payload = self._run_helper("delete-calendar-event", event_id)
+            payload = self._run_helper(
+                "delete-calendar-event", event_id, json.dumps(_scope_request(scope, occurrence_start_iso)),
+            )
         except CalendarBridgeError as exc:
             if not self._should_use_fallback(exc, event_id):
                 raise
-            payload = self._fallback_delete_event(event_id)
-        return bool(payload.get("deleted", False))
+            payload = self._fallback_delete_event(event_id, scoped=scope is not None)
+        scope_value = payload.get("scope")
+        occurrence_start = payload.get("occurrence_start")
+        return EventDeletion(
+            bool(payload.get("deleted", False)),
+            scope_value if isinstance(scope_value, str) else None,
+            occurrence_start if isinstance(occurrence_start, str) else None,
+        )
 
-    def _run_helper(self, command: str, *args: str) -> dict[str, object]:
-        self._ensure_helper()
+    def _native_write_calendar_id(self, calendar_id: str) -> str:
+        """Resolve a write target to its EventKit identifier when EventKit can list calendars.
+
+        Callers often pass a calendar name. EventKit looks calendars up only by
+        identifier, so an unresolved name would push the write onto Calendar
+        automation, which cannot replace or clear alarms. When EventKit cannot
+        enumerate calendars, the value is returned unchanged and automation
+        remains the fallback.
+        """
+        if self._helper_read_blocked():
+            return calendar_id
+        try:
+            payload = self._run_helper("list-calendar-calendars")
+        except CalendarBridgeError:
+            return calendar_id
+        calendar = match_calendar(self._calendar_infos(payload), calendar_id)
+        if not calendar.writable:
+            raise CalendarBridgeError(
+                "CALENDAR_READ_ONLY",
+                f"Calendar '{calendar.name}' (source: {calendar.source_title or 'unknown'}) does not allow modifications.",
+                "Choose a writable calendar from calendar_list_calendars and pass its calendar_id.",
+            )
+        return calendar.calendar_id
+
+    def _run_helper(self, command: str, *args: str) -> dict[str, Any]:
+        helper_binary = self._ensure_helper()
         try:
             completed = subprocess.run(
-                [str(self.helper_binary), command, *args],
+                [str(helper_binary), command, *args],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -416,7 +578,7 @@ class CalendarBridge:
         except OSError as exc:
             raise CalendarBridgeError(
                 "HELPER_UNAVAILABLE",
-                f"Could not run the native helper '{self.helper_binary}': {exc}.",
+                f"Could not run the native helper '{helper_binary}': {exc}.",
                 "This server requires macOS with the compiled Calendar helper available.",
             ) from exc
         output = completed.stdout.strip()
@@ -442,21 +604,13 @@ class CalendarBridge:
             )
         return payload
 
-    def _ensure_helper(self) -> None:
+    def _ensure_helper(self) -> Path:
         if not self.helper_source.exists():
             raise CalendarBridgeError(
                 "HELPER_SOURCE_MISSING",
                 f"Missing native helper source at '{self.helper_source}'.",
                 "Restore the shared Swift helper and retry.",
             )
-        info_plist = self._bundle_info_plist_path()
-        if (
-            self.helper_binary.exists()
-            and info_plist.exists()
-            and self.helper_binary.stat().st_mtime >= self.helper_source.stat().st_mtime
-        ):
-            return
-
         # A failed or stalled compile is not retried in this process: every tool
         # call builds a new bridge, and each retry could stall another 300 s.
         # ponytail: remembered until the server restarts; a fixed toolchain needs a restart.
@@ -464,82 +618,16 @@ class CalendarBridge:
         if failure is not None:
             raise CalendarBridgeError(failure.error_code, failure.message, failure.suggestion)
         try:
-            self._compile_helper(info_plist)
-        except CalendarBridgeError as exc:
-            if exc.error_code in {"HELPER_COMPILE_TIMEOUT", "HELPER_COMPILE_FAILED", "SWIFTC_UNAVAILABLE"}:
-                self._COMPILE_FAILURES[self.helper_source] = exc
-            raise
-
-    def _compile_helper(self, info_plist: Path) -> None:
-        try:
-            self.helper_binary.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            raise CalendarBridgeError("HELPER_INSTALL_FAILED", f"Could not create the helper directory: {exc}.", "Retry the request.") from exc
-        # Compile beside the final path and rename it into place, so a concurrent
-        # run never executes a half-written binary.
-        temp_binary = self.helper_binary.with_name(f".{self.helper_binary.name}.{uuid.uuid4().hex}.tmp")
-        try:
-            try:
-                completed = subprocess.run(
-                    ["swiftc", "-parse-as-library", "-O", str(self.helper_source), "-o", str(temp_binary)],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                    timeout=self._COMPILE_TIMEOUT_SECONDS,
-                )
-            except subprocess.TimeoutExpired as exc:
-                raise CalendarBridgeError(
-                    "HELPER_COMPILE_TIMEOUT",
-                    "Compiling the native helper timed out; nothing was changed.",
-                    "Confirm Xcode command line tools and Swift are available, then restart the server.",
-                ) from exc
-            except OSError as exc:
-                raise CalendarBridgeError(
-                    "SWIFTC_UNAVAILABLE",
-                    f"Could not run 'swiftc': {exc}.",
-                    "This server requires macOS with the Swift toolchain (swiftc) available.",
-                ) from exc
-            if completed.returncode != 0:
-                raise CalendarBridgeError(
-                    "HELPER_COMPILE_FAILED",
-                    completed.stderr.strip() or completed.stdout.strip() or "Failed to compile the native helper.",
-                    "Confirm Xcode command line tools and Swift are available, then restart the server.",
-                )
-            try:
-                os.replace(temp_binary, self.helper_binary)
-                self._write_bundle_info_plist(info_plist)
-            except OSError as exc:
-                raise CalendarBridgeError("HELPER_INSTALL_FAILED", f"Could not install the compiled native helper: {exc}.", "Retry the request.") from exc
-        finally:
-            temp_binary.unlink(missing_ok=True)
-
-    def _bundle_info_plist_path(self) -> Path:
-        # helper_binary is .../apple-calendar-pim-bridge.app/Contents/MacOS/apple-calendar-pim-bridge.
-        return self.helper_binary.parent.parent / "Info.plist"
-
-    def _write_bundle_info_plist(self, plist_path: Path) -> None:
-        # A bare CLI Mach-O has no CFBundleIdentifier, so when EventKit needs a real (non-cached)
-        # resync it can't attribute the request to us and routes it through Calendar.app instead --
-        # which brings Calendar.app to the foreground to service it. Giving the helper real bundle
-        # identity (this Info.plist, with LSUIElement so it never wants foreground/dock presence)
-        # stops macOS from needing to borrow Calendar.app's identity, so a background poll no
-        # longer steals focus from whatever the user is doing.
-        plist_data: dict[str, object] = {
-            "CFBundleIdentifier": "io.github.jonathanrreed.apple-mcps.calendar-pim-bridge",
-            "CFBundleName": self.helper_binary.name,
-            "CFBundleExecutable": self.helper_binary.name,
-            "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.0",
-            "CFBundleVersion": "1",
-            "LSUIElement": True,
-            "LSBackgroundOnly": True,
-            "NSCalendarsUsageDescription": "Reads and writes Calendar events for the Apple Calendar MCP server.",
-            "NSCalendarsFullAccessUsageDescription": "Reads and writes Calendar events for the Apple Calendar MCP server.",
-            "NSRemindersUsageDescription": "Reads and writes Reminders for the Apple Calendar MCP server.",
-            "NSRemindersFullAccessUsageDescription": "Reads and writes Reminders for the Apple Calendar MCP server.",
-        }
-        with plist_path.open("wb") as f:
-            plistlib.dump(plist_data, f)
+            helper_binary = ensure_helper_bundle(self.helper_source, self.helper_build_dir, CALENDAR_HELPER_BUNDLE)
+        except NativeHelperError as exc:
+            remembered = exc.error_code in {"HELPER_COMPILE_TIMEOUT", "HELPER_COMPILE_FAILED", "SWIFTC_UNAVAILABLE"}
+            next_step = "restart the server" if remembered else "retry"
+            error = CalendarBridgeError(exc.error_code, str(exc), exc.suggestion or f"Confirm Xcode command line tools and Swift are available, then {next_step}.")
+            if remembered:
+                self._COMPILE_FAILURES[self.helper_source] = error
+            raise error from exc
+        self.helper_binary = helper_binary
+        return helper_binary
 
     def _map_helper_error(self, stdout_text: str, stderr_text: str) -> CalendarBridgeError:
         if stdout_text:
@@ -600,10 +688,25 @@ class CalendarBridge:
         # helper; JXA can never resolve it, so a native miss is final.
         if error.error_code == "EVENT_NOT_FOUND" and event_id is not None and self._is_occurrence_id(event_id):
             return False
-        return self._should_use_read_fallback(error) or error.error_code in {
-            "CALENDAR_NOT_FOUND",
-            "EVENT_NOT_FOUND",
-        }
+        # When the helper confirms full read access, the native "not found" is
+        # authoritative for native ids and Calendar.app UIDs (the helper also
+        # resolves EventKit external identifiers), so retrying through JXA would
+        # only scan every calendar and time out. Legacy "applescript::" ids and
+        # UIDs shared by several events still need automation.
+        if self._should_use_read_fallback(error) or error.error_code == "EVENT_ID_AMBIGUOUS":
+            return True
+        if error.error_code not in {"CALENDAR_NOT_FOUND", "EVENT_NOT_FOUND"}:
+            return False
+        if event_id is not None and event_id.startswith("applescript::"):
+            return True
+        return not self._helper_read_confirmed()
+
+    def _helper_read_confirmed(self) -> bool:
+        try:
+            payload = self.calendar_access_status()
+        except CalendarBridgeError:
+            return False
+        return bool(payload.get("can_read_events", False))
 
     def _helper_read_blocked(self) -> bool:
         try:
@@ -612,7 +715,7 @@ class CalendarBridge:
             return False
         return not bool(payload.get("can_read_events", False))
 
-    def _fallback_list_calendars(self) -> dict[str, object]:
+    def _fallback_list_calendars(self) -> dict[str, Any]:
         script = """
 function run(argv) {
   const app = Application("Calendar");
@@ -631,10 +734,10 @@ function run(argv) {
 """
         return self._run_jxa(script)
 
-    def _fallback_list_events(self, start_iso: str, end_iso: str, calendar_id: str | None = None, limit: int = 100) -> dict[str, object]:
+    def _fallback_list_events(self, start_iso: str, end_iso: str, calendar_id: str | None = None, limit: int = 100) -> dict[str, Any]:
         start = datetime.fromisoformat(start_iso)
         end = datetime.fromisoformat(end_iso)
-        script = self._JXA_ID_HELPERS + """
+        script = self._JXA_ID_HELPERS + self._JXA_ALARM_HELPERS + """
 function isAllDay(startDate, endDate) {
   return startDate.getHours() === 0 &&
     startDate.getMinutes() === 0 &&
@@ -676,7 +779,8 @@ function run(argv) {
         start: startDate.toISOString(),
         end: endDate.toISOString(),
         all_day: isAllDay(startDate, endDate),
-        location: evt.location ? (evt.location() || null) : null
+        location: evt.location ? (evt.location() || null) : null,
+        alarms: eventAlarms(evt)
       });
     });
   });
@@ -713,6 +817,74 @@ function run(argv) {
     # Fallback IDs name their backend, calendar scope, and UID/id namespace.
     # Legacy bare IDs are resolved only when their meanings agree; metadata-only
     # composites are read-only and cannot safely identify a mutation target.
+    _JXA_ALARM_HELPERS = """
+function readAlarmCollection(evt, kind) {
+  // JXA's object-specifier proxy can stall on computed collection access.
+  // Use the scripting dictionary's concrete accessors for nested alarms.
+  switch (kind) {
+    case "displayAlarms": return evt.displayAlarms();
+    case "soundAlarms": return evt.soundAlarms();
+    case "mailAlarms": return evt.mailAlarms();
+    case "openFileAlarms": return evt.openFileAlarms();
+  }
+  throw new Error("UNSUPPORTED_ALARM_TYPE");
+}
+function eventAlarms(evt) {
+  try {
+    const alarms = [];
+    ["displayAlarms", "soundAlarms", "mailAlarms", "openFileAlarms"].forEach(function(kind) {
+      readAlarmCollection(evt, kind).forEach(function(alarm) {
+        const absolute = alarm.triggerDate();
+        if (absolute instanceof Date && Number.isFinite(absolute.getTime())) {
+          alarms.push({type: "absolute", absolute: absolute.toISOString()});
+        } else {
+          const offset = alarm.triggerInterval();
+          alarms.push({type: "relative", offset_minutes: Number.isSafeInteger(offset) ? offset : null});
+        }
+      });
+    });
+    return alarms;
+  } catch (error) {
+    // Older Calendar scripting dictionaries cannot expose every alarm type.
+    return null;
+  }
+}
+function prepareAlarmUpdate(app, evt, alarms) {
+  if (alarms === null) { return null; }
+  // Existing alarms cannot be removed reliably through Calendar automation on
+  // supported host configurations. Refuse before changing any event fields.
+  try {
+    const kinds = ["displayAlarms", "soundAlarms", "mailAlarms", "openFileAlarms"];
+    for (let index = 0; index < kinds.length; index++) {
+      const existing = readAlarmCollection(evt, kinds[index]);
+      if (!Array.isArray(existing) || existing.length > 0) {
+        return {error: "ALARM_EDIT_REQUIRES_NATIVE"};
+      }
+    }
+  } catch (_) {
+    return {error: "ALARM_EDIT_REQUIRES_NATIVE"};
+  }
+  const replacements = alarms.map(function(alarm) {
+    return alarm.minutes_before !== undefined
+      ? {triggerInterval: -alarm.minutes_before}
+      : {triggerDate: new Date(alarm.absolute_iso)};
+  });
+  return {app: app, replacements: replacements};
+}
+function applyAlarmUpdate(evt, update) {
+  if (update === null) { return; }
+  try {
+    update.replacements.forEach(function(properties) { evt.displayAlarms.push(update.app.DisplayAlarm(properties)); });
+  } catch (error) {
+    // A push can persist an alert before reporting failure, and concurrent
+    // provider-created alerts are not owned by this attempt. Never delete
+    // individual alerts without provable ownership or claim rollback.
+    throw new Error("ALARM_INSERT_STATUS_UNKNOWN: " + String(error));
+  }
+}
+
+"""
+
     _JXA_ID_HELPERS = """
 function readIdentifier(obj, field) {
   try { return typeof obj[field] === "function" ? obj[field]() : null; }
@@ -805,7 +977,7 @@ function identifierMatches(calendars, field, value, strict) {
 }
 """
 
-    _JXA_FIND_EVENT = _JXA_ID_HELPERS + """
+    _JXA_FIND_EVENT = _JXA_ID_HELPERS + _JXA_ALARM_HELPERS + """
 function findEventByUid(app, identifier, calendarNameHint, requireStable) {
   if (identifier.length > 32768) { throw new Error("IDENTIFIER_LOOKUP_LIMIT"); }
   const snapshot = app.calendars();
@@ -875,6 +1047,22 @@ function findEventByUid(app, identifier, calendarNameHint, requireStable) {
   return null;
 }
 
+// true, false, or null when Calendar's scripting dictionary can't say.
+function eventRepeats(evt) {
+  try { return Boolean(evt.recurrence && evt.recurrence()); }
+  catch (_) { return null; }
+}
+
+// Automation writes to the whole series and cannot pick occurrences, so it
+// must not write to an event known to repeat, whether or not the caller named
+// a scope: an unscoped write would change or delete every occurrence without
+// the user choosing that. A scoped write is also refused when Calendar can't
+// say whether the event repeats.
+function refusesRepeatingWrite(evt, scoped) {
+  const repeats = eventRepeats(evt);
+  return repeats === true || (scoped && repeats !== false);
+}
+
 function eventRecord(cal, evt) {
   const startDate = evt.startDate();
   const endDate = evt.endDate();
@@ -888,12 +1076,14 @@ function eventRecord(cal, evt) {
     all_day: startDate.getHours() === 0 && startDate.getMinutes() === 0 &&
       endDate.getHours() === 23 && endDate.getMinutes() === 59,
     location: evt.location ? (evt.location() || null) : null,
-    notes: evt.description ? (evt.description() || null) : null
+    notes: evt.description ? (evt.description() || null) : null,
+    alarms: eventAlarms(evt),
+    recurring: eventRepeats(evt)
   };
 }
 """
 
-    def _fallback_get_event(self, event_id: str) -> dict[str, object]:
+    def _fallback_get_event(self, event_id: str) -> dict[str, Any]:
         script = self._JXA_FIND_EVENT + """
 function run(argv) {
   const app = Application("Calendar");
@@ -916,7 +1106,8 @@ function run(argv) {
         notes: str | None,
         location: str | None,
         all_day: bool,
-    ) -> dict[str, object]:
+        alarms: list[dict[str, object]] | None = None,
+    ) -> dict[str, Any]:
         script = self._JXA_FIND_EVENT + """
 function run(argv) {
   const app = Application("Calendar");
@@ -933,10 +1124,29 @@ function run(argv) {
     description: argv[5]
   });
   cal.events.push(newEvent);
-  if (argv[6] === "true") {
-    newEvent.alldayEvent = true;
+  try {
+    if (argv[6] === "true") { newEvent.alldayEvent = true; }
+    const alarmUpdate = prepareAlarmUpdate(app, newEvent, JSON.parse(argv[7]));
+    if (alarmUpdate !== null && alarmUpdate.error) {
+      throw new Error(alarmUpdate.error);
+    }
+    applyAlarmUpdate(newEvent, alarmUpdate);
+    return JSON.stringify(eventRecord(cal, newEvent));
+  } catch (error) {
+    // Only this newly created event belongs to the failed creation attempt.
+    // Never remove inherited/default alerts individually during cleanup.
+    try { newEvent.delete(); }
+    catch (cleanupError) {
+      throw new Error("EVENT_CREATE_CLEANUP_FAILED: " + String(error) + "; cleanup: " + String(cleanupError));
+    }
+    if (error.message === "ALARM_EDIT_REQUIRES_NATIVE") {
+      return JSON.stringify({__error__: "ALARM_EDIT_REQUIRES_NATIVE"});
+    }
+    if (String(error).includes("ALARM_INSERT_STATUS_UNKNOWN")) {
+      return JSON.stringify({__error__: "ALARM_INSERT_FAILED"});
+    }
+    throw error;
   }
-  return JSON.stringify(eventRecord(cal, newEvent));
 }
 """
         return self._run_jxa_event(
@@ -948,6 +1158,8 @@ function run(argv) {
             location or "",
             notes or "",
             "true" if all_day else "false",
+            json.dumps(alarms),
+            mutation=True,
         )
 
     def _fallback_update_event(
@@ -961,8 +1173,11 @@ function run(argv) {
         notes: str | None,
         location: str | None,
         all_day: bool | None,
-    ) -> dict[str, object]:
+        alarms: list[dict[str, object]] | None = None,
+        scoped: bool = False,
+    ) -> dict[str, Any]:
         fields = {
+            "scoped": scoped,
             "title": title,
             "calendar_id": calendar_id,
             "start": start_iso,
@@ -970,6 +1185,7 @@ function run(argv) {
             "notes": notes,
             "location": location,
             "all_day": all_day,
+            "alarms": alarms,
         }
         script = self._JXA_FIND_EVENT + """
 function run(argv) {
@@ -980,6 +1196,9 @@ function run(argv) {
   if (!found) {
     return JSON.stringify({__error__: "EVENT_NOT_FOUND"});
   }
+  if (refusesRepeatingWrite(found.event, fields.scoped)) {
+    return JSON.stringify({__error__: "RECURRING_SCOPE_NEEDS_NATIVE"});
+  }
   let cal = found.calendar;
   let evt = found.event;
 
@@ -988,7 +1207,6 @@ function run(argv) {
     return JSON.stringify({__error__: "UNSUPPORTED_OPERATION"});
   }
 
-  if (fields.title !== null) { evt.summary = fields.title; }
 
   // Calendar.app validates every single assignment, so the write order matters
   // whenever both boundaries move. Writing the new start first while the old
@@ -997,6 +1215,25 @@ function run(argv) {
   // end date"). Assign whichever boundary keeps the intermediate state valid.
   const newStart = fields.start !== null ? new Date(fields.start) : null;
   const newEnd = fields.end !== null ? new Date(fields.end) : null;
+  const prospectiveStart = newStart || evt.startDate();
+  const prospectiveEnd = newEnd || evt.endDate();
+  if (!Number.isFinite(prospectiveStart.getTime()) || !Number.isFinite(prospectiveEnd.getTime()) || prospectiveEnd <= prospectiveStart) {
+    return JSON.stringify({__error__: "INVALID_INPUT"});
+  }
+  const alarmUpdate = prepareAlarmUpdate(app, evt, fields.alarms === undefined ? null : fields.alarms);
+  if (alarmUpdate !== null && alarmUpdate.error) {
+    return JSON.stringify({__error__: alarmUpdate.error});
+  }
+  const writesFields = ["title", "start", "end", "location", "notes", "all_day"].some(function(field) {
+    return fields[field] !== null && fields[field] !== undefined;
+  });
+  if (alarmUpdate !== null && writesFields) {
+    // Even equal values express a field write. Do not combine fallible field
+    // assignments with alert insertion when automation cannot roll them back.
+    return JSON.stringify({__error__: "ALARM_EDIT_REQUIRES_NATIVE"});
+  }
+  if (fields.title !== null) { evt.summary = fields.title; }
+
   if (newStart !== null && newEnd !== null && newStart >= evt.endDate()) {
     // Moving later: widen the end first, then pull the start up behind it.
     evt.endDate = newEnd;
@@ -1011,12 +1248,17 @@ function run(argv) {
   if (fields.location !== null) { evt.location = fields.location; }
   if (fields.notes !== null) { evt.description = fields.notes; }
   if (fields.all_day !== null) { evt.alldayEvent = fields.all_day; }
-  return JSON.stringify(eventRecord(cal, evt));
+  // Complete field writes and fallible record reads before adding initial
+  // alarms. A later field error must not leave new alerts on this event.
+  const record = eventRecord(cal, evt);
+  applyAlarmUpdate(evt, alarmUpdate);
+  record.alarms = eventAlarms(evt);
+  return JSON.stringify(record);
 }
 """
-        return self._run_jxa_event(script, event_id, json.dumps(fields))
+        return self._run_jxa_event(script, event_id, json.dumps(fields), mutation=True)
 
-    def _fallback_delete_event(self, event_id: str) -> dict[str, object]:
+    def _fallback_delete_event(self, event_id: str, *, scoped: bool = False) -> dict[str, Any]:
         script = self._JXA_FIND_EVENT + """
 function run(argv) {
   const app = Application("Calendar");
@@ -1024,15 +1266,40 @@ function run(argv) {
   if (!found) {
     return JSON.stringify({__error__: "EVENT_NOT_FOUND"});
   }
+  if (refusesRepeatingWrite(found.event, argv[1] === "scoped")) {
+    return JSON.stringify({__error__: "RECURRING_SCOPE_NEEDS_NATIVE"});
+  }
   found.event.delete();
   return JSON.stringify({deleted: true});
 }
 """
-        return self._run_jxa_event(script, event_id)
+        return self._run_jxa_event(script, event_id, "scoped" if scoped else "", mutation=True)
 
-    def _run_jxa_event(self, script: str, *args: str) -> dict[str, object]:
-        payload = self._run_jxa(script, *args, timeout=self._JXA_TIMEOUT_SECONDS)
+    def _run_jxa_event(self, script: str, *args: str, mutation: bool = False) -> dict[str, Any]:
+        try:
+            payload = self._run_jxa(script, *args, timeout=self._JXA_TIMEOUT_SECONDS)
+        except CalendarBridgeError as error:
+            if mutation and error.error_code in {"APPLESCRIPT_FALLBACK_FAILED", "APPLESCRIPT_FALLBACK_TIMEOUT", "INVALID_HELPER_OUTPUT"}:
+                raise CalendarBridgeError(error.error_code, error.message,
+                    "The mutation outcome is unknown. Inspect the affected event in Calendar.app before retrying.") from error
+            raise
+        if mutation and not payload:
+            raise CalendarBridgeError("INVALID_HELPER_OUTPUT", "Calendar returned no mutation result.",
+                "The mutation outcome is unknown. Inspect Calendar.app before retrying.")
         error_code = payload.get("__error__")
+        if error_code == "RECURRING_SCOPE_NEEDS_NATIVE":
+            raise _automation_scope_error()
+        if error_code == "ALARM_EDIT_REQUIRES_NATIVE":
+            raise CalendarBridgeError(
+                "ALARM_EDIT_REQUIRES_NATIVE",
+                "Calendar automation requires native EventKit for existing-alarm edits or combined alarm and field edits; no event fields were changed.",
+                "Use native EventKit access for this alarm edit, or omit alarms to preserve existing alerts.",
+            )
+        if error_code == "ALARM_INSERT_FAILED":
+            raise CalendarBridgeError("ALARM_INSERT_FAILED", "Calendar rejected initial alerts and the newly created event was removed.",
+                "No new event remains. Use native EventKit access for this creation.")
+        if error_code == "INVALID_INPUT":
+            raise CalendarBridgeError("INVALID_INPUT", "The prospective event time window is invalid.", "Use valid dates with end after start; no fallback fields were changed.")
         if error_code == "UNSUPPORTED_OPERATION":
             raise CalendarBridgeError(
                 "UNSUPPORTED_OPERATION",
@@ -1047,12 +1314,12 @@ function run(argv) {
             )
         return payload
 
-    def _fallback_events_payload(self, start_iso: str, end_iso: str, calendar_id: str | None = None, limit: int = 100) -> dict[str, object]:
+    def _fallback_events_payload(self, start_iso: str, end_iso: str, calendar_id: str | None = None, limit: int = 100) -> dict[str, Any]:
         if calendar_id:
             return self._fallback_list_events(start_iso, end_iso, calendar_id=calendar_id, limit=limit)
         return self._fallback_list_events_across_calendars(start_iso, end_iso, limit=limit)
 
-    def _fallback_list_events_across_calendars(self, start_iso: str, end_iso: str, limit: int = 100) -> dict[str, object]:
+    def _fallback_list_events_across_calendars(self, start_iso: str, end_iso: str, limit: int = 100) -> dict[str, Any]:
         seen_calendar_ids: set[str] = set()
         items: list[dict[str, object]] = []
         for calendar in self.list_calendars():
@@ -1094,7 +1361,7 @@ function run(argv) {
                 break
         return unique_items
 
-    def _run_jxa(self, script: str, *args: str, timeout: int = _JXA_TIMEOUT_SECONDS) -> dict[str, object]:
+    def _run_jxa(self, script: str, *args: str, timeout: int = _JXA_TIMEOUT_SECONDS) -> dict[str, Any]:
         try:
             completed = subprocess.run(
                 ["osascript", "-l", "JavaScript", "-e", script, "--", *args],
@@ -1107,7 +1374,7 @@ function run(argv) {
             raise CalendarBridgeError(
                 "APPLESCRIPT_FALLBACK_TIMEOUT",
                 "Calendar AppleScript fallback timed out.",
-                "Retry the request with a narrower calendar scope.",
+                "Use a narrower list window. For event lookup, grant native EventKit full Calendar access, list events again for native identifiers, then retry.",
             ) from exc
         except OSError as exc:
             raise CalendarBridgeError(
@@ -1117,6 +1384,13 @@ function run(argv) {
             ) from exc
         output = completed.stdout.strip()
         if completed.returncode != 0:
+            if "EVENT_CREATE_CLEANUP_FAILED" in completed.stderr:
+                raise CalendarBridgeError("EVENT_CREATE_CLEANUP_FAILED", "Calendar could not remove the new event after fallback creation failed.", "The creation outcome is unknown. Inspect Calendar.app before retrying.")
+            if "ALARM_INSERT_STATUS_UNKNOWN" in completed.stderr:
+                raise CalendarBridgeError("ALARM_INSERT_STATUS_UNKNOWN", "Calendar could not confirm completion of initial alert insertion.",
+                    "The alert outcome is unknown. No individual alerts were deleted. Inspect this event in Calendar.app before retrying.")
+            if "ALARM_RESTORE_FAILED" in completed.stderr:
+                raise CalendarBridgeError("ALARM_RESTORE_FAILED", "Calendar rejected the alert change and could not remove alerts added during the attempt.", "The alert outcome is unknown. Inspect this event in Calendar.app before retrying.")
             raise CalendarBridgeError(
                 "APPLESCRIPT_FALLBACK_FAILED",
                 completed.stderr.strip() or output or "Calendar AppleScript fallback failed.",
@@ -1140,7 +1414,7 @@ function run(argv) {
             )
         return payload
 
-    def _normalize_summary(self, raw_event: dict[str, object]) -> EventSummary:
+    def _normalize_summary(self, raw_event: dict[str, Any]) -> EventSummary:
         return EventSummary(
             event_id=str(raw_event.get("event_id", "")),
             title=str(raw_event.get("title", "")),
@@ -1151,6 +1425,8 @@ function run(argv) {
             all_day=bool(raw_event.get("all_day", False)),
             location=self._optional_text(raw_event.get("location")),
             availability=None,
+            alarms=raw_event.get("alarms"),
+            recurring=raw_event["recurring"] if isinstance(raw_event.get("recurring"), bool) else None,
         )
 
     def _normalize_detail(
@@ -1162,6 +1438,8 @@ function run(argv) {
             summary_dict["recurrence_rule"] = raw_event["recurrence_rule"]
         if raw_event.get("attendees") is not None:
             summary_dict["attendees"] = raw_event["attendees"]
+        if raw_event.get("alarms") is not None:
+            summary_dict["alarms"] = raw_event["alarms"]
         detail = EventDetail.model_validate(summary_dict)
         detail._identifier_provider = identifier_provider
         return detail

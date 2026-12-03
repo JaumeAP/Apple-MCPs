@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "apple-messages",
   "display_name": "Apple Messages",
-  "version": "1.0.5",
+  "version": "1.1.8",
   "description": "Read Messages history on macOS and send or reply through Messages.app.",
   "long_description": "Local MCP server for Apple Messages on macOS. Uses the local Messages SQLite database for history, search, and attachment metadata when Full Disk Access is available, and uses Messages.app automation for send and reply actions.",
   "icon": "icon.png",
@@ -31,6 +31,22 @@
       "python": ">=3.11"
     }
   },
+  "user_config": {
+    "messages_safety_mode": {
+      "type": "string",
+      "title": "Messages safety mode",
+      "description": "Type exactly one of: safe_readonly, safe_manage, or full_access. safe_readonly: read conversations only. safe_manage: also send messages, replies, and attachments. full_access: same as safe_manage. This bundle's default is safe_manage. Sets APPLE_MESSAGES_MCP_SAFETY_MODE.",
+      "required": false,
+      "default": "safe_manage"
+    },
+    "messages_allowed_roots": {
+      "type": "string",
+      "title": "Folders Messages may send files from",
+      "description": "Optional comma-separated folder paths for attachments; ~ means your home folder. Leave empty to use Desktop, Documents and Downloads. Sets APPLE_MESSAGES_MCP_ALLOWED_ROOTS.",
+      "required": false,
+      "default": ""
+    }
+  },
   "server": {
     "type": "uv",
     "entry_point": "server.py",
@@ -43,7 +59,8 @@
         "server.py"
       ],
       "env": {
-        "APPLE_MESSAGES_MCP_SAFETY_MODE": "safe_manage"
+        "APPLE_MESSAGES_MCP_SAFETY_MODE": "${user_config.messages_safety_mode}",
+        "APPLE_MESSAGES_MCP_ALLOWED_ROOTS": "${user_config.messages_allowed_roots}"
       }
     }
   },

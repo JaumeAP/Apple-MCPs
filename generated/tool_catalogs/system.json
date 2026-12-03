@@ -752,7 +752,7 @@
       ],
       "name": "system_set_appearance_mode",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_appearance_mode",
       "tags": [
         "system",
@@ -799,7 +799,7 @@
       ],
       "name": "system_set_show_all_extensions",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_show_all_extensions",
       "tags": [
         "system",
@@ -848,7 +848,7 @@
       ],
       "name": "system_set_show_hidden_files",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_show_hidden_files",
       "tags": [
         "system",
@@ -896,7 +896,7 @@
       ],
       "name": "system_set_finder_path_bar",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_finder_path_bar",
       "tags": [
         "system",
@@ -943,7 +943,7 @@
       ],
       "name": "system_set_finder_status_bar",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_finder_status_bar",
       "tags": [
         "system",
@@ -991,7 +991,7 @@
       ],
       "name": "system_set_dock_autohide",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_dock_autohide",
       "tags": [
         "system",
@@ -1037,7 +1037,7 @@
       ],
       "name": "system_set_dock_show_recents",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_dock_show_recents",
       "tags": [
         "system",
@@ -1087,7 +1087,7 @@
       ],
       "name": "system_set_reduce_motion",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_reduce_motion",
       "tags": [
         "system",
@@ -1136,7 +1136,7 @@
       ],
       "name": "system_set_increase_contrast",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_increase_contrast",
       "tags": [
         "system",
@@ -1185,7 +1185,7 @@
       ],
       "name": "system_set_reduce_transparency",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_reduce_transparency",
       "tags": [
         "system",
@@ -1279,7 +1279,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "system",
       "example_calls": [
         {
@@ -1317,7 +1317,7 @@
         "fallback"
       ],
       "title": "Click Menu Path",
-      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1337,7 +1337,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "system",
       "example_calls": [
         {
@@ -1375,7 +1375,7 @@
         "requires"
       ],
       "title": "Press Keys",
-      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1394,7 +1394,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "system",
       "example_calls": [
         {
@@ -1432,7 +1432,7 @@
         "requir"
       ],
       "title": "Type Text",
-      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1453,7 +1453,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "system",
       "example_calls": [
         {
@@ -1491,7 +1491,7 @@
         "requir"
       ],
       "title": "Click Button",
-      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1512,7 +1512,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused.",
+      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
       "domain": "system",
       "example_calls": [
         {
@@ -1550,7 +1550,7 @@
         "fallback"
       ],
       "title": "Choose Pop-Up Value",
-      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access and a target whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS; terminals and apps that run typed code (Script Editor, Automator, Shortcuts, IDEs) are always refused."
+      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1579,7 +1579,7 @@
       ],
       "name": "system_set_clipboard",
       "read_only": false,
-      "risk_level": "medium",
+      "risk_level": "high",
       "schema_ref": "system_set_clipboard",
       "tags": [
         "system",

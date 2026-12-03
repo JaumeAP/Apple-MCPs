@@ -9,7 +9,7 @@ async def system_set_reduce_motion(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Reduce Motion
+    """Set Reduce Motion
 
     Enable or disable macOS reduce motion accessibility mode.
 

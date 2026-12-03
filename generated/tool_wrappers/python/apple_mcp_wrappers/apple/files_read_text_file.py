@@ -10,7 +10,7 @@ async def files_read_text_file(
     path: str,
     max_bytes: int | None = None
 ) -> Any:
-    """Files Read Text File
+    """Read Text File
 
     Read a UTF-8 text file inside the allowed roots.
 

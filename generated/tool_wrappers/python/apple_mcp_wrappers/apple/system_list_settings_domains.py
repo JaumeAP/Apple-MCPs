@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_list_settings_domains(
     client: MCPToolCaller
 ) -> Any:
-    """System List Settings Domains
+    """List Settings Domains
 
     List the common macOS preference domains exposed by Apple System MCP.
 

@@ -10,7 +10,7 @@ async def files_set_tags(
     path: str,
     tags: list[Any]
 ) -> Any:
-    """Files Set Tags
+    """Set Tags
 
     Replace Finder tags for a file or folder. Requires safe_manage or full_access safety mode.
 

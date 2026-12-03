@@ -1,4 +1,3 @@
-import hashlib
 import shutil
 import subprocess
 import sys
@@ -10,20 +9,13 @@ from apple_contacts_mcp import contacts_bridge
 from apple_contacts_mcp.contacts_bridge import AppleContactsBridge, ContactsBridgeError
 
 # For tests that replace _run_script: the helper is never compiled or run.
-UNUSED_HELPER = (Path("/tmp/contacts_bridge.swift"), Path("/tmp/apple-contacts-bridge"))
-
-
-def hashed_binary(bridge: AppleContactsBridge) -> Path:
-    digest = hashlib.sha256(bridge.helper_source.read_bytes()).hexdigest()[:12]
-    return bridge.helper_binary.with_name(f"{bridge.helper_binary.name}-{digest}")
+UNUSED_HELPER = (Path("/tmp/scripts"),)
 
 
 def ready_bridge(tmp_path: Path) -> AppleContactsBridge:
-    """A bridge whose hashed helper binary already exists, so nothing is compiled."""
-    source = tmp_path / "contacts_bridge.swift"
-    source.touch()
-    bridge = AppleContactsBridge(source, tmp_path / "apple-contacts-bridge")
-    hashed_binary(bridge).touch()
+    """A bridge whose helper counts as built, so nothing is compiled."""
+    bridge = AppleContactsBridge(tmp_path)
+    bridge._ensure_native_helper = lambda: tmp_path / "apple-contacts-bridge"
     return bridge
 
 
@@ -217,7 +209,7 @@ def test_run_script_times_out_and_terminates_child(monkeypatch, tmp_path) -> Non
     with pytest.raises(ContactsBridgeError, match="timeout") as exc_info:
         bridge._run_script(script_path.name)
 
-    assert exc_info.value.error_code == "APPLESCRIPT_TIMEOUT"
+    assert exc_info.value.error_code == "HELPER_TIMEOUT"
 
 
 def test_stop_process_handles_exit_before_terminate() -> None:
@@ -245,7 +237,7 @@ def test_run_script_rejects_oversized_output(monkeypatch, tmp_path) -> None:
     with pytest.raises(ContactsBridgeError) as exc_info:
         bridge._run_script(script_path.name)
 
-    assert exc_info.value.error_code == "APPLESCRIPT_OUTPUT_TOO_LARGE"
+    assert exc_info.value.error_code == "HELPER_OUTPUT_TOO_LARGE"
 
 
 def test_search_contacts_matches_parenthetical_nickname(monkeypatch) -> None:
@@ -463,7 +455,7 @@ def test_resolve_recipient_rejects_complete_value_held_by_two_contacts(monkeypat
 def test_contacts_helper_compiles() -> None:
     helper_source = Path(__file__).resolve().parents[1] / "src" / "apple_contacts_mcp" / "contacts_bridge.swift"
     completed = subprocess.run(
-        ["swiftc", "-typecheck", str(helper_source)],
+        ["swiftc", "-typecheck", "-parse-as-library", str(helper_source)],
         capture_output=True,
         text=True,
         check=False,
@@ -489,120 +481,25 @@ def test_run_script_calls_helper_with_command_name(monkeypatch, tmp_path) -> Non
     monkeypatch.setattr(contacts_bridge.subprocess, "Popen", fake_popen)
 
     assert bridge._run_script("get_contact.applescript", "contact-1") == {"found": False}
-    assert seen == [[str(hashed_binary(bridge)), "get_contact", "contact-1"]]
+    assert seen == [[str(tmp_path / "apple-contacts-bridge"), "get_contact", "contact-1"]]
 
 
-def fake_swiftc(calls: list[list[str]], returncode: int = 0):
-    def fake_run(command, **kwargs):
-        calls.append(command)
-        assert kwargs["timeout"] == contacts_bridge.HELPER_COMPILE_TIMEOUT_SECONDS
-        Path(command[-1]).touch()
-        return subprocess.CompletedProcess(command, returncode, "", "error: boom" if returncode else "")
+def test_bridge_without_helper_runs_nothing(monkeypatch, tmp_path) -> None:
+    def unexpected(*args, **kwargs):
+        raise AssertionError("no process may run without a native helper")
 
-    return fake_run
-
-
-def test_ensure_helper_compiles_once_to_hashed_name(monkeypatch, tmp_path) -> None:
-    source = tmp_path / "contacts_bridge.swift"
-    source.write_text("// v1")
-    bridge = AppleContactsBridge(source, tmp_path / "build" / "apple-contacts-bridge")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(contacts_bridge.subprocess, "run", fake_swiftc(calls))
-
-    first = bridge._ensure_helper()
-    second = bridge._ensure_helper()
-
-    expected = hashed_binary(bridge)
-    assert first == second == expected
-    assert expected.exists()
-    assert len(calls) == 1 and calls[0][:4] == ["swiftc", "-O", str(source), "-o"]
-    # A per-call temporary name, so threads of one process never collide, and none is left behind.
-    temporary = Path(calls[0][4])
-    assert temporary.parent == expected.parent and temporary.name.startswith(f"{expected.name}.") and temporary.suffix == ".tmp"
-    assert not temporary.exists()
-
-
-def test_ensure_helper_reuses_existing_hashed_binary(monkeypatch, tmp_path) -> None:
-    bridge = ready_bridge(tmp_path)
-
-    def unexpected_run(command, **kwargs):
-        raise AssertionError("swiftc must not run when the hashed binary exists")
-
-    monkeypatch.setattr(contacts_bridge.subprocess, "run", unexpected_run)
-
-    assert bridge._ensure_helper() == hashed_binary(bridge)
-
-
-def test_ensure_helper_recompiles_changed_source_under_new_name(monkeypatch, tmp_path) -> None:
-    source = tmp_path / "contacts_bridge.swift"
-    source.write_text("// v1")
-    bridge = AppleContactsBridge(source, tmp_path / "apple-contacts-bridge")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(contacts_bridge.subprocess, "run", fake_swiftc(calls))
-
-    old_binary = bridge._ensure_helper()
-    source.write_text("// v2")
-    new_binary = bridge._ensure_helper()
-
-    assert old_binary != new_binary
-    assert old_binary.exists() and new_binary.exists()
-    assert len(calls) == 2
-
-
-def test_ensure_helper_removes_temporary_file_on_failure(monkeypatch, tmp_path) -> None:
-    source = tmp_path / "contacts_bridge.swift"
-    source.touch()
-    bridge = AppleContactsBridge(source, tmp_path / "apple-contacts-bridge")
-    calls: list[list[str]] = []
-    monkeypatch.setattr(contacts_bridge.subprocess, "run", fake_swiftc(calls, returncode=1))
-
-    with pytest.raises(ContactsBridgeError, match="boom") as exc_info:
-        bridge._ensure_helper()
-
-    assert exc_info.value.error_code == "HELPER_COMPILE_FAILED"
-    assert not Path(calls[0][-1]).exists()
-    assert not hashed_binary(bridge).exists()
-
-
-def test_ensure_helper_maps_compile_timeout(monkeypatch, tmp_path) -> None:
-    source = tmp_path / "contacts_bridge.swift"
-    source.touch()
-    bridge = AppleContactsBridge(source, tmp_path / "apple-contacts-bridge")
-
-    def slow_run(command, **kwargs):
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    monkeypatch.setattr(contacts_bridge.subprocess, "run", slow_run)
-
-    with pytest.raises(ContactsBridgeError, match="timeout") as exc_info:
-        bridge._ensure_helper()
-
-    assert exc_info.value.error_code == "HELPER_COMPILE_FAILED"
-
-
-def test_ensure_helper_reports_missing_source(tmp_path) -> None:
-    bridge = AppleContactsBridge(tmp_path / "missing.swift", tmp_path / "apple-contacts-bridge")
+    monkeypatch.setattr(contacts_bridge.subprocess, "Popen", unexpected)
 
     with pytest.raises(ContactsBridgeError) as exc_info:
-        bridge._ensure_helper()
+        AppleContactsBridge(tmp_path).get_contact("contact-1")
 
-    assert exc_info.value.error_code == "HELPER_SOURCE_MISSING"
+    assert exc_info.value.error_code == "HELPER_UNAVAILABLE"
 
 
-def test_ensure_helper_reports_compile_failure(monkeypatch, tmp_path) -> None:
-    source = tmp_path / "contacts_bridge.swift"
-    source.touch()
-    bridge = AppleContactsBridge(source, tmp_path / "apple-contacts-bridge")
-    monkeypatch.setattr(
-        contacts_bridge.subprocess,
-        "run",
-        lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", "error: boom"),
-    )
-
-    with pytest.raises(ContactsBridgeError, match="boom") as exc_info:
-        bridge._ensure_helper()
-
-    assert exc_info.value.error_code == "HELPER_COMPILE_FAILED"
+def test_helper_backs_up_before_update_and_delete() -> None:
+    source = (Path(__file__).resolve().parents[1] / "src" / "apple_contacts_mcp" / "contacts_bridge.swift").read_text()
+    assert source.index("backup(original)\n") < source.index("request.update(contact)")
+    assert source.index("backup(original, requireVCard: true)") < source.index("request.delete(")
 
 
 def test_find_duplicates_groups_by_shared_email_and_name(monkeypatch) -> None:
@@ -764,3 +661,27 @@ def test_suggest_merge_candidates_filters_query(monkeypatch) -> None:
 
     assert len(groups) == 1
     assert all(contact.name == "Example Person" for contact in groups[0].contacts)
+
+
+def test_applescript_permission_diagnostic_is_passive(tmp_path, monkeypatch):
+    bridge = AppleContactsBridge(tmp_path)
+    def forbidden(*args):
+        raise AssertionError("Health must not send Apple Events")
+    monkeypatch.setattr(bridge, "_run_script", forbidden)
+    accessible, error = bridge.permission_diagnostic()
+    assert accessible is False
+    assert error.error_code == "AUTHORIZATION_UNKNOWN"
+
+
+@pytest.mark.parametrize('payload,accessible,code', [
+    ({'accessible': True, 'status': 'authorized'}, True, None),
+    ({'accessible': False, 'status': 'denied'}, False, 'PERMISSION_DENIED'),
+    ({'accessible': False, 'status': 'unknown'}, False, 'AUTHORIZATION_UNKNOWN'),
+    ({}, False, 'INVALID_SCRIPT_OUTPUT'),
+])
+def test_native_permission_diagnostic_distinguishes_states(tmp_path, monkeypatch, payload, accessible, code):
+    bridge = AppleContactsBridge(tmp_path, helper_source=tmp_path / 'helper.swift')
+    monkeypatch.setattr(bridge, '_run_script', lambda *args: payload)
+    actual, error = bridge.permission_diagnostic()
+    assert actual is accessible
+    assert (error.error_code if error else None) == code

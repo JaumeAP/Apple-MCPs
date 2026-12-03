@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_appearance_settings(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Appearance Settings
+    """Get Appearance Settings
 
     Read current macOS appearance settings such as light or dark mode and accent color.
 

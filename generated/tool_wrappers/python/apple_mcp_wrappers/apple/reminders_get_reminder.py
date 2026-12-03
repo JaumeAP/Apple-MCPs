@@ -9,7 +9,7 @@ async def reminders_get_reminder(
     client: MCPToolCaller,
     reminder_id: str
 ) -> Any:
-    """Reminders Get Reminder
+    """Get Reminder
 
     Fetch full details for a reminder by reminder_id.
 

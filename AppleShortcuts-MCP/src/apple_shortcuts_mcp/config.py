@@ -1,5 +1,4 @@
 import os
-import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -35,31 +34,39 @@ def _parse_int(value: str | None, default: int) -> int:
 
 def _default_roots() -> tuple[Path, ...]:
     home = Path.home()
-    return (
+    candidates = (
         home / "Desktop",
         home / "Documents",
         home / "Downloads",
         home / "Library" / "Mobile Documents" / "com~apple~CloudDocs",
-        Path(tempfile.gettempdir()),
     )
+    existing = [path for path in candidates if path.exists()]
+    return tuple(existing or [home / "Downloads"])
 
 
-def _parse_roots(value: str | None) -> tuple[Path, ...]:
-    roots = [Path(raw.strip()).expanduser() for raw in (value or "").split(",") if raw.strip()]
-    return tuple(roots) or _default_roots()
+def _parse_roots(*values: str | None) -> tuple[Path, ...]:
+    # Shortcuts writes output only inside these folders. With no Shortcuts
+    # setting it follows the Files server's allowed roots, then the same
+    # defaults, so the unified server keeps one set of allowed folders.
+    # A value with no folder in it, such as spaces or a lone comma, counts as unset.
+    for value in values:
+        roots = tuple(Path(raw.strip()).expanduser() for raw in (value or "").split(",") if raw.strip())
+        if roots:
+            return roots
+    return _default_roots()
 
 
 @lru_cache(maxsize=1)
 def load_settings() -> Settings:
     root_dir = Path(__file__).resolve().parents[2]
-    raw_safety_mode = os.environ.get("APPLE_SHORTCUTS_MCP_SAFETY_MODE", "safe_manage").strip().lower() or "safe_manage"
+    raw_safety_mode = os.environ.get("APPLE_SHORTCUTS_MCP_SAFETY_MODE", "safe_manage").strip().lower()
     if raw_safety_mode not in VALID_SAFETY_MODES:
-        # Fail closed: an unrecognized mode gets the most restrictive one.
+        # Fail closed: a blank or unrecognized mode gets the most restrictive one.
         raw_safety_mode = "safe_readonly"
 
     return Settings(
         server_name="Apple Shortcuts MCP",
-        version="1.0.5",
+        version="1.1.8",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         log_level=os.environ.get("APPLE_SHORTCUTS_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         transport=os.environ.get("APPLE_SHORTCUTS_MCP_TRANSPORT", "stdio").strip() or "stdio",
@@ -68,5 +75,5 @@ def load_settings() -> Settings:
         shortcuts_command=os.environ.get("APPLE_SHORTCUTS_MCP_SHORTCUTS_COMMAND", "shortcuts").strip() or "shortcuts",
         command_timeout_seconds=_parse_int(os.environ.get("APPLE_SHORTCUTS_MCP_COMMAND_TIMEOUT_SECONDS"), 300),
         scripts_root=root_dir,
-        allowed_roots=_parse_roots(os.environ.get("APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS")),
+        allowed_roots=_parse_roots(os.environ.get("APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS"), os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS")),
     )

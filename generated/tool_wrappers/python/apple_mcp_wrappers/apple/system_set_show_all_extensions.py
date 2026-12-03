@@ -9,7 +9,7 @@ async def system_set_show_all_extensions(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Show All Extensions
+    """Set Show All Extensions
 
     Show or hide filename extensions in macOS.
 

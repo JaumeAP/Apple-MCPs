@@ -10,7 +10,7 @@ async def contacts_resolve_message_recipient(
     query: str,
     channel: str | None = None
 ) -> Any:
-    """Contacts Resolve Message Recipient
+    """Resolve Message Recipient
 
     Resolve a contact into a message-ready phone number or email address.
 

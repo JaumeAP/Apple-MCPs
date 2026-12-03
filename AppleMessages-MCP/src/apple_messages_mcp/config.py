@@ -16,30 +16,49 @@ class Settings:
     db_path: Path
     log_level: str
     transport: str
-    allowed_attachment_roots: tuple[Path, ...]
+    allowed_roots: tuple[Path, ...]
 
 
-def _parse_attachment_roots(value: str | None) -> tuple[Path, ...]:
-    raw_roots = [raw.strip() for raw in (value or "").split(os.pathsep) if raw.strip()]
-    if not raw_roots:
-        home = Path.home()
-        return (home / "Downloads", home / "Desktop", home / "Documents")
-    return tuple(Path(raw).expanduser() for raw in raw_roots)
+def _default_roots() -> tuple[Path, ...]:
+    home = Path.home()
+    # iCloud Drive is not a default: it has to be allowed explicitly.
+    candidates = (home / "Desktop", home / "Documents", home / "Downloads")
+    existing = [path for path in candidates if path.exists()]
+    return tuple(existing or [home / "Downloads"])
+
+
+def _parse_roots(*values: str | None) -> tuple[Path, ...]:
+    # Attachments are sent only from inside these folders. With no Messages
+    # setting it follows the Files server's allowed roots, then the same
+    # defaults, so the unified server keeps one set of allowed folders.
+    # A value with no folder in it, such as spaces or a lone comma, counts as unset.
+    for value in values:
+        roots = tuple(Path(raw.strip()).expanduser() for raw in (value or "").split(",") if raw.strip())
+        if roots:
+            return roots
+    return _default_roots()
+
+
+def _allowed_roots() -> tuple[Path, ...]:
+    # APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS is an os.pathsep list and wins when set.
+    raw = os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS", "")
+    roots = tuple(Path(item.strip()).expanduser() for item in raw.split(os.pathsep) if item.strip())
+    return roots or _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ROOTS"), os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS"))
 
 
 @lru_cache(maxsize=1)
 def load_settings() -> Settings:
-    raw_safety_mode = os.environ.get("APPLE_MESSAGES_MCP_SAFETY_MODE", "safe_manage").strip().lower() or "safe_manage"
+    raw_safety_mode = os.environ.get("APPLE_MESSAGES_MCP_SAFETY_MODE", "safe_manage").strip().lower()
     if raw_safety_mode not in VALID_SAFETY_MODES:
-        # Fail closed: a mistyped mode must never leave sending enabled.
+        # Fail closed: a mistyped or blank mode must never leave sending enabled.
         raw_safety_mode = "safe_readonly"
 
     return Settings(
         server_name="Apple Messages MCP",
-        version="1.0.5",
+        version="1.1.8",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         db_path=Path(os.environ.get("APPLE_MESSAGES_MCP_DB_PATH", str(Path.home() / "Library" / "Messages" / "chat.db"))).expanduser(),
         log_level=os.environ.get("APPLE_MESSAGES_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         transport=os.environ.get("APPLE_MESSAGES_MCP_TRANSPORT", "stdio").strip().lower() or "stdio",
-        allowed_attachment_roots=_parse_attachment_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS")),
+        allowed_roots=_allowed_roots(),
     )

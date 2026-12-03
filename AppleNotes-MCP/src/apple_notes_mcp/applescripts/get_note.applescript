@@ -1,6 +1,42 @@
+use framework "Foundation"
+use scripting additions
+
 on run argv
 	set targetNoteId to item 1 of argv
-	set foundJson to ""
+	set noteLocation to my find_note_location(targetNoteId)
+	if noteLocation is missing value then
+		return "{" & quote & "found" & quote & ":false}"
+	end if
+	set {accId, accName, fldId, fldName, n} to noteLocation
+	-- Read by id, not by a positional reference: a concurrent edit reorders the folder.
+	try
+		tell application "Notes" to set n to note id targetNoteId
+	end try
+	return "{" & quote & "found" & quote & ":true," & quote & "note" & quote & ":" & my note_json(accId, accName, fldId, fldName, n, true) & "}"
+end run
+
+on find_note_location(targetNoteId)
+	-- Look the note up by id, then find its folder's account. Only if that
+	-- fails, scan folder by folder, reading every note id of a folder in one
+	-- Apple Event instead of one event per note.
+	try
+		tell application "Notes"
+			set directNote to note id targetNoteId
+			set directFolder to container of directNote
+			set directFolderId to my safe_text(id of directFolder)
+			repeat with acc in accounts
+				set accountFolderIds to id of folders of acc
+				repeat with accountFolderId in accountFolderIds
+					considering case
+						set folderMatches to (my safe_text(contents of accountFolderId)) is directFolderId
+					end considering
+					if folderMatches then
+						return {my safe_text(id of acc), my safe_text(name of acc), directFolderId, my safe_text(name of directFolder), directNote}
+					end if
+				end repeat
+			end repeat
+		end tell
+	end try
 	tell application "Notes"
 		repeat with acc in accounts
 			set accName to my safe_text(name of acc)
@@ -8,25 +44,34 @@ on run argv
 			repeat with fld in folders of acc
 				set fldId to my safe_text(id of fld)
 				set fldName to my safe_text(name of fld)
-				repeat with n in notes of fld
-					if my safe_text(id of n) is targetNoteId then
-						-- Read by id, not by the positional `n`: a concurrent edit reorders the folder.
-						set foundJson to "{" & quote & "found" & quote & ":true," & quote & "note" & quote & ":" & my note_json(accId, accName, fldId, fldName, note id targetNoteId, true) & "}"
-						exit repeat
+				set folderNoteIds to id of every note of fld
+				repeat with i from 1 to count of folderNoteIds
+					if my safe_text(item i of folderNoteIds) is targetNoteId then
+						set candidateNote to note i of fld
+						if my safe_text(id of candidateNote) is targetNoteId then return {accId, accName, fldId, fldName, candidateNote}
+						-- The folder changed since its ids were read; check note by note.
+						repeat with n in notes of fld
+							if my safe_text(id of n) is targetNoteId then return {accId, accName, fldId, fldName, n}
+						end repeat
 					end if
 				end repeat
-				if foundJson is not "" then exit repeat
 			end repeat
-			if foundJson is not "" then exit repeat
 		end repeat
 	end tell
-	if foundJson is "" then
-		return "{" & quote & "found" & quote & ":false}"
-	end if
-	return foundJson
-end run
+	return missing value
+end find_note_location
 
-on note_json(accountId, accountName, folderId, folderName, n, includeBody)
+on note_json(accountId, accountName, folderId, folderName, noteRef, includeBody)
+	-- Read all of the note's properties in one Apple Event when the record has
+	-- every field used below; otherwise read them one event at a time.
+	set n to noteRef
+	try
+		tell application "Notes"
+			set noteProperties to properties of noteRef
+			get {id, name, body, plaintext, creation date, modification date, shared} of noteProperties
+		end tell
+		set n to noteProperties
+	end try
 	tell application "Notes" to set rawNoteId to id of n
 	set noteId to my safe_text(rawNoteId)
 	set titleText to ""
@@ -75,20 +120,10 @@ on note_json(accountId, accountName, folderId, folderName, n, includeBody)
 end note_json
 
 on date_to_epoch(dateValue)
-	set epochDate to current date
-	set year of epochDate to 1970
-	set month of epochDate to January
-	set day of epochDate to 1
-	set time of epochDate to 0
-	set elapsedSeconds to dateValue - epochDate
-	if elapsedSeconds < 0 then return "0"
-	-- Integers stop at 2^29, so any date after 1987 gives a real, and a real
-	-- becomes text with the locale's decimal separator ("1,79E+9" on ca_ES),
-	-- which is invalid JSON. Build the digits from two small integers.
-	set highPart to elapsedSeconds div 100000
-	set lowPart to (elapsedSeconds mod 100000) as integer
-	if highPart is 0 then return lowPart as text
-	return (highPart as text) & (text -5 thru -1 of ("0000" & lowPart))
+	-- NSDate's epoch is an absolute UTC instant, independent of local timezone.
+	set cocoaDate to current application's NSDate's dateWithTimeInterval:0 sinceDate:dateValue
+	-- AppleScript numeric text is locale-sensitive and its integer range is too small.
+	return ((current application's NSNumber's numberWithDouble:(cocoaDate's timeIntervalSince1970()))'s stringValue()) as text
 end date_to_epoch
 
 on safe_text(valueText)

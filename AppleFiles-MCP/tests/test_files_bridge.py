@@ -47,7 +47,7 @@ def test_move_path_refuses_existing_destination(tmp_path) -> None:
     with pytest.raises(FilesBridgeError) as excinfo:
         bridge.move_path(str(source), str(destination))
 
-    assert excinfo.value.error_code == "DESTINATION_EXISTS"
+    assert excinfo.value.error_code == "PATH_ALREADY_EXISTS"
     assert destination.read_text() == "keep"
     assert source.exists()
 
@@ -396,7 +396,7 @@ def test_move_path_protects_allowed_roots_and_their_ancestors(tmp_path) -> None:
     for source in (root, tmp_path):
         with pytest.raises(FilesBridgeError) as excinfo:
             bridge.move_path(str(source), str(tmp_path / "elsewhere"))
-        assert excinfo.value.error_code == "ROOT_PROTECTED"
+        assert excinfo.value.error_code == "PATH_NOT_ALLOWED"
     assert root.exists()
 
     # Ordinary files and folders inside a root still move.
@@ -515,8 +515,10 @@ def test_read_text_file_bounds_read_and_rejects_non_regular(tmp_path) -> None:
     os.mkfifo(fifo)
     bridge = FilesBridge((tmp_path,))
 
-    assert bridge.read_text_file(str(text_file), max_bytes=-1) == ("a", True)
-    assert bridge.read_text_file(str(text_file), max_bytes=10**12) == ("abcdef", False)
+    assert bridge.read_text_file(str(text_file), max_bytes=1) == ("a", True)
+    for invalid in (-1, 10**12):
+        with pytest.raises(FilesBridgeError):
+            bridge.read_text_file(str(text_file), max_bytes=invalid)
     with pytest.raises(FilesBridgeError) as excinfo:
         bridge.read_text_file(str(fifo))
     assert excinfo.value.error_code == "NOT_A_FILE"

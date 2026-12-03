@@ -11,7 +11,7 @@ async def messages_list_conversations(
     offset: int | None = None,
     unread_only: bool | None = None
 ) -> Any:
-    """Messages List Conversations
+    """List Conversations
 
     List recent Apple Messages conversations.
 

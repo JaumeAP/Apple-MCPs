@@ -10,7 +10,7 @@ async def system_open_application(
     application: str | None = None,
     bundle_id: str | None = None
 ) -> Any:
-    """System Open Application
+    """Open Application
 
     Open an application by name using macOS.
 

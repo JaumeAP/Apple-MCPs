@@ -77,10 +77,18 @@ Running from a clone instead? Use `/path/to/Apple-MCPs/Apple-Calendar-MCP/start.
 <summary>Claude Code example</summary>
 
 ```bash
-claude mcp add --transport stdio --scope project apple-calendar -- uvx apple-calendar-mcp
+claude mcp add --transport stdio --scope user apple-calendar -- uvx apple-calendar-mcp
 ```
 
+`--scope user` makes the server available in every project. To share it with one repository through its `.mcp.json` instead, use `--scope project`.
+
 </details>
+
+## Selecting calendar and event identifiers
+
+Call `calendar_list_calendars`, select the intended calendar by its displayed name and source, and pass its returned `calendar_id` unchanged to `calendar_list_events`, `calendar_create_event` or the destination of `calendar_update_event`. Native EventKit listings return native identifiers; automation listings use calendar names as identifiers. When EventKit can read calendars, a calendar name passed to `calendar_create_event` or `calendar_update_event` is resolved to its native calendar, ignoring case and extra whitespace, so the write keeps full alarm support. A name shared by several calendars returns `AMBIGUOUS_CALENDAR` with the candidates; pass the intended `calendar_id` instead. Unknown names return `CALENDAR_NOT_FOUND` and read-only calendars return `CALENDAR_READ_ONLY`. Without native calendar read access, names still use automation.
+
+After changing Calendar permissions, restart the MCP server and call `calendar_list_calendars` again to refresh identifiers. For full alarm replacement or clearing, list events with the native `calendar_id` and pass the returned native `event_id` to `calendar_update_event`. Existing `applescript::` event IDs still use automation after permissions change. Treat event IDs as opaque: re-list to obtain native IDs instead of rewriting an existing token. Calendar writability, safety modes and allowlists still apply.
 
 ## Bridge Batch Lookup
 
@@ -94,6 +102,8 @@ The returned mapping distinguishes:
 JXA-issued IDs are opaque versioned tokens that identify the Automation backend, calendar scope, and exact UID or id() namespace/value. Do not parse or construct them. UID-less events keep their actual typed id() value; distinct events with identical metadata no longer collapse. Rows without usable identifiers, or duplicate provider identities, receive display-only weak tokens. Weak tokens cannot prove absence or authorize writes.
 
 Versioned tokens resolve directly through verified, server-filtered JXA lookups. A single matching calendar and event are required; ambiguous, unavailable, malformed, or mismatched lookups remain unknown. No unfiltered event-directory scan is used. Lookup snapshots are capped at 1000 calendars and 1000 returned matches per query, and identifiers at 32768 characters. Legacy bare UID/id values still resolve when their namespaces unambiguously identify the same event. Legacy calendar/start/title composites remain readable when unique, but cannot authorize mutations or definitive batch absence. Legacy values that resemble versioned tokens are rejected if their meanings conflict.
+
+Legacy fallback identifiers, including encoded identifiers that could also be literal provider UIDs, require collision checks across calendars. Those exact queries can exceed the 30-second fallback deadline on large calendar stores. A timeout is an explicit error and does not establish absence or permit a mutation. Full native EventKit access avoids that fallback lookup for native identifiers: grant the host app full Calendar access, list events again to obtain native IDs, then retry. Existing fallback identifiers retain their strict collision checks.
 
 Native misses retry the single-get/JXA path. If the whole native batch cannot answer, a fallback miss for an opaque native ID remains unknown because JXA may use a different identifier format. A verified versioned JXA miss can establish absence. Permission or per-ID confirmation failures remain unknown; non-fallback whole-helper transport failures remain explicit errors. A valid native reply with a different canonical ID requires a separate single-get lookup confirming that canonical ID. Conflicting or unconfirmed aliases remain unknown. Unsupported legacy `uid:` IDs remain unknown without a lookup. Callers must not delete mappings for absent keys.
 
@@ -138,7 +148,7 @@ These are policies enforced by the Python MCP server, not a macOS sandbox. Direc
 ## macOS Permissions
 
 - Calendar access is required
-- `calendar_health` reports `access_status`, read access, and write access so agents can detect blocked permissions before treating an empty window as real data
+- `calendar_health` reports native `access_status`, read access, and write access without trying AppleScript fallback or requesting permissions. Explicit Calendar reads can still use the existing automation fallback.
 
 ## Launch Checklist
 
@@ -156,4 +166,27 @@ These are policies enforced by the Python MCP server, not a macOS sandbox. Direc
 
 ## Related
 
-- [Apple-Tools-MCP](../Apple-Tools-MCP/README.md)
+- [Apple-Tools-MCP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/Apple-Tools-MCP/README.md)
+
+### Event alerts
+
+`calendar_create_event` and `calendar_update_event` accept `alarms`: an array of `{ "minutes_before": 15 }` or `{ "absolute_iso": "2030-10-11T10:00:00Z" }` objects. Absolute dates require an explicit `Z` or UTC offset; timezone-naive dates are rejected. Relative offsets must be whole minutes from 0 through 525600; each event accepts at most 100 alarms. Omit `alarms` to preserve existing alerts on update, or pass `[]` to clear them.
+
+Event detail and list responses include alarm metadata. EventKit reports relative, absolute, and location alerts. Full alarm replacement and clearing require native EventKit access. The Calendar scripting fallback can create initial display alerts and read the alert types exposed by Calendar's scripting dictionary. If an alarm edit requires removing existing alerts, or the existing alert collections cannot be read, it returns `ALARM_EDIT_REQUIRES_NATIVE` before changing any event fields. Omit `alarms` to preserve existing alerts while updating other fields. Fallback updates that combine explicit `alarms` (including `[]`) with any non-null title, time, location, notes or all-day field require native EventKit, even if that field already has the supplied value. An unchanged `calendar_id` is not a field write; moves remain unsupported. Alarm-only updates can add initial display alerts when all four alert collections are readable and empty; `[]` is then a no-op. Fallible event-record reads finish before insertion. If an insertion fails or a mutation times out, the outcome may be unknown: no individual alerts are deleted, and the event must be inspected before retrying. Fallback parity is still tracked in [issue #41](https://github.com/JonathanRReed/Apple-MCPs/issues/41).
+
+`calendar_health` reports `alarm_edit_backend: "native_eventkit"` and `can_edit_existing_alarms`, based on native read/write permission. Calendar writability and server safety rules still apply to each edit.
+
+Thanks to LightSpeedSpirit for the original event-alarm contribution in [PR #26](https://github.com/JonathanRReed/Apple-MCPs/pull/26).
+
+### Repeating events
+
+With native access, each occurrence of a repeating event has its own `event_id` (`<id>@<original start>`); a bare id stands for the series' first occurrence. Writes still have to say how far they reach, so `calendar_update_event` and `calendar_delete_event` take two optional arguments that say which occurrences a write covers. `calendar_list_events` marks these events with `recurring: true`.
+
+- `scope`: `"occurrence"` for one occurrence, `"following"` for that occurrence and every later one, or `"series"` for every occurrence.
+- `occurrence_start_iso`: for `"occurrence"` and `"following"`, the occurrence's `start` exactly as `calendar_list_events` returned it. Not needed when the `event_id` is an occurrence id.
+
+A write to a repeating event without `scope` changes nothing. If the client supports MCP forms (elicitation) and the call names an occurrence, the server asks the user to choose: only this occurrence, this and all following, or the whole series. Otherwise it returns `RECURRING_EVENT_SCOPE_REQUIRED`, telling the agent to ask the user and call again. The user, not the model, makes the choice, so an agent can't delete a whole series by guessing. A user who declines the question gets `CANCELLED_BY_USER`. Events that don't repeat work exactly as before.
+
+An occurrence edited on its own gets its own `event_id`; writes through it accept the same `scope`. With `"series"`, a new `start_iso`/`end_iso` moves every occurrence by the same amount. `deleted` in the response reports whether the targeted occurrences are actually gone. Writes to a repeating event need native EventKit access. Calendar automation acts on the whole series and can't pick occurrences, so for an event it reports as repeating it returns `UNSUPPORTED_OPERATION` and changes nothing, with or without a `scope`. If Calendar can't say whether an event repeats, a write with a `scope` is refused and a write without one goes ahead, so grant full access when repeating events matter.
+
+Thanks to vlasovpe-sg for the detailed report and root-cause analysis in [issue #79](https://github.com/JonathanRReed/Apple-MCPs/issues/79).

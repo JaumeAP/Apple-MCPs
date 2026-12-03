@@ -10,7 +10,7 @@ async def files_delete_path(
     path: str,
     recursive: bool | None = None
 ) -> Any:
-    """Files Delete Path
+    """Delete Path
 
     Delete a file or a folder inside the allowed roots. A folder with content needs recursive=true, which deletes it and everything in it. An allowed root is never deleted. Requires full_access safety mode.
 

@@ -8,7 +8,7 @@ from .client import MCPToolCaller, call_tool_json
 async def system_get_dock_settings(
     client: MCPToolCaller
 ) -> Any:
-    """System Get Dock Settings
+    """Get Dock Settings
 
     Read common macOS Dock settings such as autohide, magnification, and orientation.
 

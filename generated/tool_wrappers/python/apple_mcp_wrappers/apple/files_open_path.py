@@ -9,7 +9,7 @@ async def files_open_path(
     client: MCPToolCaller,
     path: str
 ) -> Any:
-    """Files Open Path
+    """Open Path
 
     Open a file or folder in the default app. Requires safe_manage or full_access safety mode.
 

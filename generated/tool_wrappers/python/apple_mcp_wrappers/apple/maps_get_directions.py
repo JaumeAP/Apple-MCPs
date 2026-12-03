@@ -11,7 +11,7 @@ async def maps_get_directions(
     destination: str,
     transport: str | None = None
 ) -> Any:
-    """Maps Get Directions
+    """Get Directions
 
     Get Apple Maps route details between an origin and destination.
 

@@ -18,7 +18,7 @@ async def reminders_update_reminder(
     parent_reminder_id: str | None = None,
     tags: list[Any] | None = None
 ) -> Any:
-    """Reminders Update Reminder
+    """Update Reminder
 
     Update one or more fields on an existing reminder. An empty list_id leaves the list unchanged; an empty or blank (only whitespace or zero-width characters) notes clears the notes.
 

@@ -9,7 +9,7 @@ async def notes_delete_folder(
     client: MCPToolCaller,
     folder_id: str
 ) -> Any:
-    """Notes Delete Folder
+    """Delete Folder
 
     Delete an Apple Notes folder together with every note inside it. Requires full_access.
 

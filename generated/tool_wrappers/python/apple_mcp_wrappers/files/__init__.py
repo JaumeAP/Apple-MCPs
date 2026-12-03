@@ -9,6 +9,7 @@ from .files_list_directory import files_list_directory
 from .files_search_files import files_search_files
 from .files_get_file_info import files_get_file_info
 from .files_read_text_file import files_read_text_file
+from .files_read_chunk import files_read_chunk
 from .files_recent_files import files_recent_files
 from .files_open_path import files_open_path
 from .files_reveal_in_finder import files_reveal_in_finder
@@ -20,6 +21,8 @@ from .files_list_recent_locations import files_list_recent_locations
 from .files_get_icloud_status import files_get_icloud_status
 from .files_create_folder import files_create_folder
 from .files_create_file import files_create_file
+from .files_append_file import files_append_file
+from .files_replace_text import files_replace_text
 from .files_move_path import files_move_path
 from .files_copy_path import files_copy_path
 from .files_delete_path import files_delete_path
@@ -34,6 +37,7 @@ __all__ = [
     "files_search_files",
     "files_get_file_info",
     "files_read_text_file",
+    "files_read_chunk",
     "files_recent_files",
     "files_open_path",
     "files_reveal_in_finder",
@@ -45,6 +49,8 @@ __all__ = [
     "files_get_icloud_status",
     "files_create_folder",
     "files_create_file",
+    "files_append_file",
+    "files_replace_text",
     "files_move_path",
     "files_copy_path",
     "files_delete_path",

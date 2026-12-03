@@ -29,21 +29,32 @@ class ShortcutCLIResult:
 
 
 class ShortcutsBridge:
-    def __init__(self, shortcuts_command: str | None = None, timeout_seconds: int | None = None) -> None:
+    def __init__(
+        self,
+        shortcuts_command: str | None = None,
+        timeout_seconds: int | None = None,
+        allowed_roots: tuple[Path, ...] | None = None,
+    ) -> None:
         settings = load_settings()
         self.shortcuts_command = shortcuts_command or settings.shortcuts_command
         self.timeout_seconds = timeout_seconds or settings.command_timeout_seconds
-        self.allowed_roots = tuple(Path(os.path.realpath(root.expanduser())) for root in settings.allowed_roots)
+        roots = settings.allowed_roots if allowed_roots is None else allowed_roots
+        self.allowed_roots = tuple(path.expanduser().resolve(strict=False) for path in roots)
 
     def _confine_path(self, path: str, *, is_output: bool = False) -> str:
-        """Resolve a caller path with realpath and refuse it unless it sits inside an allowed root.
+        """Resolve a caller path and refuse it unless it sits inside an allowed root.
 
+        An output path must be strictly inside a root and must not exist yet.
         Hidden segments are refused even inside a root. ~/Library is refused unless the path sits
         under an allowed root inside ~/Library (iCloud Drive by default, or an app folder you configure).
-        The Library checks ignore case: APFS is case-insensitive by default and realpath keeps the typed case.
+        The Library checks ignore case: APFS is case-insensitive by default and resolving keeps the typed case.
         ponytail: checked before the CLI runs, so a symlink swapped in afterwards is not caught.
         """
-        resolved = Path(os.path.realpath(Path(path).expanduser()))
+        what = "output" if is_output else "input"
+        try:
+            resolved = Path(path).expanduser().resolve(strict=False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ShortcutsBridgeError("INVALID_INPUT", f"Could not resolve the {what} path: {path!r}", "Provide an absolute path.") from exc
         folded = Path(str(resolved).lower())
         library = Path(os.path.realpath(Path.home() / "Library").lower())
         folded_roots = [Path(str(root).lower()) for root in self.allowed_roots]
@@ -55,13 +66,16 @@ class ShortcutsBridge:
         if (
             any(part.startswith(".") for part in resolved.parts)
             or (folded.is_relative_to(library) and not any(folded.is_relative_to(root) for root in library_roots))
-            or not any(resolved.is_relative_to(root) for root in self.allowed_roots)
+            # Output is a file, so a root itself is not a target.
+            or not any(resolved.is_relative_to(root) and not (is_output and resolved == root) for root in self.allowed_roots)
         ):
+            roots = ", ".join(str(root) for root in self.allowed_roots)
             raise ShortcutsBridgeError(
                 "PATH_NOT_ALLOWED",
-                f"Path is outside the allowed roots: {resolved}",
-                "Use a path under Desktop, Documents, Downloads, iCloud Drive or the temp folder, "
-                "or set APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS.",
+                # Named as given: the resolved path would show where a link inside a folder points.
+                f"{what.capitalize()} path is outside the allowed folders: {path}",
+                f"Use a path inside one of these folders, with no hidden segment: {roots}. "
+                'Set APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS (in Claude Desktop: "Folders Shortcuts may use") to change them.',
             )
         if is_output and resolved.exists():
             raise ShortcutsBridgeError(
@@ -108,6 +122,8 @@ class ShortcutsBridge:
         output_type: str | None = None,
         input_text: str | None = None,
     ) -> ShortcutRunResponse:
+        # A shortcut can share, upload or send whatever it is handed, so its input
+        # files are held to the same folders as its output.
         input_paths = [self._confine_path(path) for path in input_paths or []]
         if output_path is not None:
             output_path = self._confine_path(output_path, is_output=True)

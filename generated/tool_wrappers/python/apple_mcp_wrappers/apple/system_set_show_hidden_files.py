@@ -9,7 +9,7 @@ async def system_set_show_hidden_files(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Show Hidden Files
+    """Set Show Hidden Files
 
     Show or hide hidden files in Finder.
 

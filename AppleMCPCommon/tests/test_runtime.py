@@ -38,14 +38,24 @@ def test_clear_if_blank_maps_blank_values_to_the_empty_string() -> None:
         assert clear_if_blank(kept) == kept
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "::1"])
-def test_require_loopback_host_accepts_local_addresses(host: str) -> None:
-    assert require_loopback_host(host) == host
+@pytest.mark.parametrize(
+    ("host", "served_as"),
+    [
+        ("localhost", "localhost"),
+        (" Localhost ", "localhost"),
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.42.0.9", "127.42.0.9"),
+        ("::1", "::1"),
+        ("0:0:0:0:0:0:0:1", "::1"),
+    ],
+)
+def test_require_loopback_host_accepts_and_normalizes_local_addresses(host: str, served_as: str) -> None:
+    assert require_loopback_host(host) == served_as
 
 
 @pytest.mark.parametrize(
     "host",
-    ["0.0.0.0", "::", "192.168.1.2", "example.com", "", "127.42.0.9", "127.1", "0x7f.0.0.1", "2130706433", "::ffff:127.0.0.1", "[::1]"],
+    ["0.0.0.0", "::", "192.168.1.2", "example.com", "", "127.1", "0x7f.0.0.1", "2130706433", "[::1]"],
 )
 def test_require_loopback_host_rejects_network_exposure(host: str) -> None:
     with pytest.raises(ValueError, match="loopback"):
@@ -286,3 +296,18 @@ def test_legacy_resource_notifications_cross_http_get_stream() -> None:
     finally:
         process.terminate()
         process.wait(timeout=5)
+
+
+def test_python_log_level_only_accepts_real_level_names() -> None:
+    # Release review: getattr(logging, "BASIC_FORMAT") is a format string, and
+    # passing it to basicConfig crashed server startup.
+    import logging
+
+    from apple_mcp_common.runtime import python_log_level
+
+    assert python_log_level("debug") == logging.DEBUG
+    assert python_log_level(" warn ") == logging.WARNING
+    assert python_log_level("BASIC_FORMAT") == logging.INFO
+    assert python_log_level("verbose") == logging.INFO
+    assert python_log_level(None) == logging.INFO
+    logging.basicConfig(level=python_log_level("BASIC_FORMAT"))

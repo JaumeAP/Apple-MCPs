@@ -10,7 +10,7 @@ async def system_gui_list_menu_bar_items(
     application: str | None = None,
     bundle_id: str | None = None
 ) -> Any:
-    """System Gui List Menu Bar Items
+    """List Menu Bar Items
 
     List the top-level menu bar items for an application. This is a GUI fallback tool.
 

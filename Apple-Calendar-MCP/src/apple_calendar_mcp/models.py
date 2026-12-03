@@ -19,6 +19,7 @@ class HealthResponse(BaseModel):
     server_name: str
     version: str
     safety_mode: str
+    safety_mode_warning: str | None = Field(default=None, description="Set when the configured safety value was invalid or blank and the server fell back to a safer mode")
     write_allowed_calendars: list[str] = []
     transport: str = "stdio"
     capabilities: list[str]
@@ -27,8 +28,12 @@ class HealthResponse(BaseModel):
     access_status: str
     can_read_events: bool
     can_write_events: bool
+    can_edit_existing_alarms: bool = False
+    alarm_edit_backend: Literal["native_eventkit"] = "native_eventkit"
     permission_error: str | None = None
     permission_suggestion: str | None = None
+    # The app macOS checks for Calendar access: the app running this server, or the helper itself.
+    permission_client: str | None = None
 
 
 class CalendarInfo(BaseModel):
@@ -57,6 +62,14 @@ class AttendeeInfo(BaseModel):
     status: str
 
 
+class AlarmInfo(BaseModel):
+    type: Literal["absolute", "relative", "location"]
+    offset_minutes: int | None = None
+    absolute: str | None = None
+    proximity: str | None = None
+    location_title: str | None = None
+
+
 class EventSummary(BaseModel):
     event_id: str
     title: str
@@ -67,6 +80,11 @@ class EventSummary(BaseModel):
     all_day: bool
     location: str | None = None
     availability: str | None = None
+    alarms: list[AlarmInfo] | None = None
+    recurring: bool | None = Field(
+        default=None,
+        description="True when the event repeats or is one edited occurrence of a repeating event; null when unknown",
+    )
 
 
 class EventDetail(EventSummary):
@@ -91,6 +109,8 @@ class DeleteEventResponse(BaseModel):
     ok: Literal[True] = True
     deleted: bool
     event_id: str
+    scope: str | None = Field(default=None, description="Which occurrences of a repeating event were deleted: occurrence, following or series")
+    occurrence_start: str | None = Field(default=None, description="Start of the occurrence the deletion applied from")
 
 
 class UpdateEventResponse(BaseModel):

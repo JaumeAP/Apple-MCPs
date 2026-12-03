@@ -9,7 +9,7 @@ async def calendar_get_event(
     client: MCPToolCaller,
     event_id: str
 ) -> Any:
-    """Calendar Get Event
+    """Get Event
 
     Fetch full details for a calendar event by event_id.
 

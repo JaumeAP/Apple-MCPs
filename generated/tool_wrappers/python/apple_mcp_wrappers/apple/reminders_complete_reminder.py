@@ -9,7 +9,7 @@ async def reminders_complete_reminder(
     client: MCPToolCaller,
     reminder_id: str
 ) -> Any:
-    """Reminders Complete Reminder
+    """Complete Reminder
 
     Mark a reminder as completed.
 

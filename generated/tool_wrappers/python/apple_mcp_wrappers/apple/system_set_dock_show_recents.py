@@ -9,7 +9,7 @@ async def system_set_dock_show_recents(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Dock Show Recents
+    """Set Dock Show Recents
 
     Enable or disable recent applications in the Dock.
 

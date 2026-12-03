@@ -9,7 +9,7 @@ async def system_set_increase_contrast(
     client: MCPToolCaller,
     enabled: bool
 ) -> Any:
-    """System Set Increase Contrast
+    """Set Increase Contrast
 
     Enable or disable macOS increase contrast accessibility mode.
 

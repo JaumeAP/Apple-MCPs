@@ -9,7 +9,7 @@ async def contacts_get_contact(
     client: MCPToolCaller,
     contact_id: str
 ) -> Any:
-    """Contacts Get Contact
+    """Get Contact
 
     Fetch full details for an Apple Contacts record by contact_id.
 

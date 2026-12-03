@@ -10,7 +10,7 @@ async def files_add_tags(
     path: str,
     tags: list[Any]
 ) -> Any:
-    """Files Add Tags
+    """Add Tags
 
     Add Finder tags to a file or folder. Requires safe_manage or full_access safety mode.
 

@@ -9,7 +9,7 @@ async def reminders_uncomplete_reminder(
     client: MCPToolCaller,
     reminder_id: str
 ) -> Any:
-    """Reminders Uncomplete Reminder
+    """Uncomplete Reminder
 
     Mark a reminder as not completed.
 

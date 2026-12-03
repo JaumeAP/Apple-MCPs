@@ -13,7 +13,7 @@ async def shortcuts_run_shortcut(
     output_type: str | None = None,
     input_text: str | None = None
 ) -> Any:
-    """Shortcuts Run Shortcut
+    """Run Shortcut
 
     Run a shortcut by name or identifier with optional input and output arguments.
 

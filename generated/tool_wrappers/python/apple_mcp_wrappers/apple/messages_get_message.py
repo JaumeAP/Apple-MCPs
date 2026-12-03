@@ -9,7 +9,7 @@ async def messages_get_message(
     client: MCPToolCaller,
     message_id: str
 ) -> Any:
-    """Messages Get Message
+    """Get Message
 
     Fetch a single Apple Messages message by message_id.
 

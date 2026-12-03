@@ -10,7 +10,7 @@ async def system_read_preference_domain(
     domain: str,
     current_host: bool | None = None
 ) -> Any:
-    """System Read Preference Domain
+    """Read Preference Domain
 
     Read a macOS preference domain through defaults export for a production-safe, structured settings view.
 

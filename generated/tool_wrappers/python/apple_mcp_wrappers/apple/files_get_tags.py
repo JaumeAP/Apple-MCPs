@@ -9,7 +9,7 @@ async def files_get_tags(
     client: MCPToolCaller,
     path: str
 ) -> Any:
-    """Files Get Tags
+    """Get Tags
 
     Read Finder tags for a file or folder inside the allowed roots.
 

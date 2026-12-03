@@ -10,7 +10,7 @@ async def files_remove_tags(
     path: str,
     tags: list[Any]
 ) -> Any:
-    """Files Remove Tags
+    """Remove Tags
 
     Remove Finder tags from a file or folder. Requires safe_manage or full_access safety mode.
 

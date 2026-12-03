@@ -2,12 +2,16 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Annotated
 
-from mcp.server.mcpserver import Context, MCPServer
-from mcp.types import Annotations, ToolAnnotations
+from mcp.server.mcpserver import Context
+from mcp.types import Annotations, InputRequiredResult, PromptMessage, ToolAnnotations
+from pydantic import Field
 
 from apple_mcp_common.discovery import install_search_first_discovery
 from apple_mcp_common.runtime import notify_resources_changed, require_loopback_host
+from apple_mcp_common.safety import safety_mode_warning, untrusted_content_note
+from apple_mcp_common.server import AppleMCPServer
 from apple_notes_mcp.config import load_settings
 from apple_notes_mcp.models import (
     AccountListResponse,
@@ -25,15 +29,26 @@ from apple_notes_mcp.models import (
     ToolError,
 )
 from apple_notes_mcp.notes_bridge import AppleNotesBridge, NotesBridgeError, build_bridge
-from apple_notes_mcp.permissions import SafetyError, ensure_action_allowed
+from apple_notes_mcp.permissions import SAFETY_ENV_VAR, SafetyError, ensure_action_allowed
+
+_NOTE_ID_DESCRIPTION = "note_id from notes_list_notes or notes_search_notes; pass it unchanged."
+_ACCOUNT_FILTER_DESCRIPTION = "Exact Notes account name from notes_list_accounts, for example iCloud. Omit to include all accounts."
+_FOLDER_FILTER_DESCRIPTION = "folder_id from notes_list_folders to limit results to one folder. Omit to include all folders."
+_LIMIT_DESCRIPTION = "Maximum number of results to return; must be 1 or more."
+_OFFSET_DESCRIPTION = "Number of results to skip, for paging; must be 0 or more."
+_TAGS_DESCRIPTION = "Hashtags to add, without the leading #. They are written as a line of #tags at the end of the note body."
+_PROMPT_NAME_DESCRIPTION = "Prompt name from notes_list_prompts."
+_PROMPT_ARGUMENTS_DESCRIPTION = "Optional prompt arguments as a JSON object string."
 
 SERVER_INSTRUCTIONS = (
     "Use this server for Apple Notes on macOS. "
     "Search here when the user wants to inspect notes, find references, create notes, update notes, move notes, or organize folders. "
     "Prefer list and get tools before mutations when ids are unknown."
+    + " "
+    + untrusted_content_note("Note titles and contents")
 )
 
-mcp = MCPServer("Apple Notes MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
+mcp = AppleMCPServer("Apple Notes MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
 
 
 def _bridge() -> AppleNotesBridge:
@@ -69,7 +84,18 @@ def _folder_account_name(folder_id: str | None) -> str | None:
     for folder in _bridge().list_folders():
         if folder.folder_id == folder_id:
             return folder.account_name
-    return None
+    raise NotesBridgeError("FOLDER_NOT_FOUND", f"No folder matched '{folder_id}'.", "List folders first to discover valid folder ids.")
+
+
+def _scope_visible(account_name: str, folder_name: str | None = None) -> bool:
+    settings = load_settings()
+    return (not settings.allowed_accounts or account_name in settings.allowed_accounts) and (
+        folder_name is None or not settings.allowed_folders or folder_name in settings.allowed_folders
+    )
+
+
+def _visible_notes(notes):
+    return [note for note in notes if _scope_visible(note.account_name, note.folder_name)]
 
 
 def _folder_info(folder_id: str | None):
@@ -82,28 +108,6 @@ def _folder_info(folder_id: str | None):
     raise NotesBridgeError("FOLDER_NOT_FOUND", f"No folder matched '{folder_id}'.", "List folders first to discover valid folder ids.")
 
 
-def _within_allowlist(notes: list) -> list:
-    # Unscoped listings cover every folder, so drop notes outside the allowlists.
-    settings = load_settings()
-    return [
-        note
-        for note in notes
-        if (not settings.allowed_accounts or note.account_name in settings.allowed_accounts)
-        and (not settings.allowed_folders or note.folder_name in settings.allowed_folders)
-    ]
-
-
-def _folders_within_allowlist(folders: list) -> list:
-    # Blocked folders' names and ids must not leak through listings either.
-    settings = load_settings()
-    return [
-        folder
-        for folder in folders
-        if (not settings.allowed_accounts or folder.account_name in settings.allowed_accounts)
-        and (not settings.allowed_folders or folder.name in settings.allowed_folders)
-    ]
-
-
 @mcp.resource(
     "notes://folders",
     name="notes_folders_snapshot",
@@ -113,7 +117,7 @@ def _folders_within_allowlist(folders: list) -> list:
     annotations=Annotations(audience=["assistant"], priority=0.9),
 )
 def notes_folders_resource() -> str:
-    folders = _folders_within_allowlist(_bridge().list_folders())
+    folders = [folder for folder in _bridge().list_folders() if _scope_visible(folder.account_name, folder.name)]
     return _resource_json({"folders": [item.model_dump() for item in folders], "count": len(folders)})
 
 
@@ -126,7 +130,7 @@ def notes_folders_resource() -> str:
     annotations=Annotations(audience=["assistant"], priority=0.8),
 )
 def notes_recent_resource() -> str:
-    notes = sorted(_within_allowlist(_bridge().list_notes()), key=lambda item: item.modified_epoch or 0, reverse=True)[:25]
+    notes = sorted(_visible_notes(_bridge().list_notes()), key=lambda item: item.modified_epoch or 0, reverse=True)[:25]
     return _resource_json({"notes": [item.model_dump() for item in notes], "count": len(notes)})
 
 
@@ -180,7 +184,7 @@ def notes_cleanup_prompt() -> str:
 @mcp.tool(
     title="Notes Health",
     description="Report the active Apple Notes MCP configuration.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
 def notes_health() -> HealthResponse:
@@ -189,6 +193,7 @@ def notes_health() -> HealthResponse:
         server_name=settings.server_name,
         version=settings.version,
         safety_mode=settings.safety_mode,
+        safety_mode_warning=safety_mode_warning(SAFETY_ENV_VAR, settings.safety_mode),
         capabilities=_capabilities(),
     )
 
@@ -196,7 +201,7 @@ def notes_health() -> HealthResponse:
 @mcp.tool(
     title="Notes Permission Guide",
     description="Explain how to grant Apple Notes automation permission on macOS.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
 def notes_permission_guide() -> dict[str, object]:
@@ -216,7 +221,7 @@ def notes_permission_guide() -> dict[str, object]:
 @mcp.tool(
     title="Notes Recheck Permissions",
     description="Recheck Notes access after the user changes macOS permissions, and notify the client that Notes resources changed.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=False),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
 async def notes_recheck_permissions(ctx: Context) -> HealthResponse:
@@ -230,13 +235,13 @@ async def notes_recheck_permissions(ctx: Context) -> HealthResponse:
 @mcp.tool(
     title="List Accounts",
     description="List Apple Notes accounts.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
 def notes_list_accounts() -> AccountListResponse | ErrorResponse:
     try:
         ensure_action_allowed("notes_list_accounts")
-        accounts = _bridge().list_accounts()
+        accounts = [account for account in _bridge().list_accounts() if _scope_visible(account.name)]
         return AccountListResponse(accounts=accounts, count=len(accounts))
     except (SafetyError, NotesBridgeError) as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -245,15 +250,19 @@ def notes_list_accounts() -> AccountListResponse | ErrorResponse:
 @mcp.tool(
     title="List Folders",
     description="List Apple Notes folders.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-def notes_list_folders(account_name: str | None = None, limit: int | str = 100, offset: int | str = 0) -> FolderListResponse | ErrorResponse:
+def notes_list_folders(
+    account_name: Annotated[str | None, Field(description=_ACCOUNT_FILTER_DESCRIPTION)] = None,
+    limit: Annotated[int | str, Field(description=_LIMIT_DESCRIPTION)] = 100,
+    offset: Annotated[int | str, Field(description=_OFFSET_DESCRIPTION)] = 0,
+) -> FolderListResponse | ErrorResponse:
     try:
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
         ensure_action_allowed("notes_list_folders", account_name)
-        folders = _folders_within_allowlist(_bridge().list_folders(account_name=account_name))
+        folders = [folder for folder in _bridge().list_folders(account_name=account_name) if _scope_visible(folder.account_name, folder.name)]
         page = folders[offset_value : offset_value + limit_value]
         return FolderListResponse(folders=page, count=len(page))
     except SafetyError as exc:
@@ -267,17 +276,22 @@ def notes_list_folders(account_name: str | None = None, limit: int | str = 100, 
 @mcp.tool(
     title="List Notes",
     description="List notes, optionally scoped to a folder or account.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-def notes_list_notes(account_name: str | None = None, folder_id: str | None = None, limit: int | str = 100, offset: int | str = 0) -> NoteListResponse | ErrorResponse:
+def notes_list_notes(
+    account_name: Annotated[str | None, Field(description=_ACCOUNT_FILTER_DESCRIPTION)] = None,
+    folder_id: Annotated[str | None, Field(description=_FOLDER_FILTER_DESCRIPTION)] = None,
+    limit: Annotated[int | str, Field(description=_LIMIT_DESCRIPTION)] = 100,
+    offset: Annotated[int | str, Field(description=_OFFSET_DESCRIPTION)] = 0,
+) -> NoteListResponse | ErrorResponse:
     try:
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
         folder_id = folder_id or None
         folder = _folder_info(folder_id)
         ensure_action_allowed("notes_list_notes", account_name or (folder.account_name if folder is not None else None), folder.name if folder is not None else None)
-        notes = _within_allowlist(_bridge().list_notes(account_name=account_name, folder_id=folder_id))
+        notes = _visible_notes(_bridge().list_notes(account_name=account_name, folder_id=folder_id))
         page = notes[offset_value : offset_value + limit_value]
         return NoteListResponse(notes=page, count=len(page))
     except SafetyError as exc:
@@ -291,10 +305,10 @@ def notes_list_notes(account_name: str | None = None, folder_id: str | None = No
 @mcp.tool(
     title="Get Note",
     description="Fetch full details for an Apple Notes note by note_id.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-def notes_get_note(note_id: str) -> NoteResponse | ErrorResponse:
+def notes_get_note(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> NoteResponse | ErrorResponse:
     try:
         note = _bridge().get_note(note_id)
         ensure_action_allowed("notes_get_note", note.account_name, note.folder_name)
@@ -308,10 +322,16 @@ def notes_get_note(note_id: str) -> NoteResponse | ErrorResponse:
 @mcp.tool(
     title="Search Notes",
     description="Search notes by text, folder, or account.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-def notes_search_notes(query: str, account_name: str | None = None, folder_id: str | None = None, limit: int | str = 25, offset: int | str = 0) -> NoteListResponse | ErrorResponse:
+def notes_search_notes(
+    query: Annotated[str, Field(description="Case-insensitive text matched against note titles, plain-text bodies, folder and account names, and hashtags.")],
+    account_name: Annotated[str | None, Field(description=_ACCOUNT_FILTER_DESCRIPTION)] = None,
+    folder_id: Annotated[str | None, Field(description=_FOLDER_FILTER_DESCRIPTION)] = None,
+    limit: Annotated[int | str, Field(description=_LIMIT_DESCRIPTION)] = 25,
+    offset: Annotated[int | str, Field(description=_OFFSET_DESCRIPTION)] = 0,
+) -> NoteListResponse | ErrorResponse:
     try:
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
@@ -319,7 +339,7 @@ def notes_search_notes(query: str, account_name: str | None = None, folder_id: s
         folder = _folder_info(folder_id)
         ensure_action_allowed("notes_search_notes", account_name or (folder.account_name if folder is not None else None), folder.name if folder is not None else None)
         # Filter before paging: a cap applied first could fill up with blocked notes.
-        notes = _within_allowlist(_bridge().search_notes(query=query, account_name=account_name, folder_id=folder_id, limit=None))
+        notes = _visible_notes(_bridge().search_notes(query=query, account_name=account_name, folder_id=folder_id, limit=None))
         page = notes[offset_value : offset_value + limit_value]
         return NoteListResponse(notes=page, count=len(page))
     except SafetyError as exc:
@@ -336,7 +356,12 @@ def notes_search_notes(query: str, account_name: str | None = None, folder_id: s
     annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_create_note(title: str, folder_id: str, body_html: str | None = None, tags: list[str] | None = None) -> NoteResponse | ErrorResponse:
+def notes_create_note(
+    title: Annotated[str, Field(description="Note title, shown as the first line of the note. Must not be empty.")],
+    folder_id: Annotated[str, Field(description="folder_id of the destination folder, from notes_list_folders.")],
+    body_html: Annotated[str | None, Field(description="Optional note body as HTML (for example <div>text</div>). The title is added as the first line if the body does not start with it.")] = None,
+    tags: Annotated[list[str] | None, Field(description=_TAGS_DESCRIPTION)] = None,
+) -> NoteResponse | ErrorResponse:
     try:
         if not title.strip():
             raise ValueError("title must not be empty")
@@ -362,15 +387,22 @@ def notes_create_note(title: str, folder_id: str, body_html: str | None = None, 
     annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_update_note(note_id: str, title: str | None = None, body_html: str | None = None, folder_id: str | None = None, tags: list[str] | None = None) -> NoteResponse | ErrorResponse:
+def notes_update_note(
+    note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)],
+    title: Annotated[str | None, Field(description="New title. Omit to keep the current title.")] = None,
+    body_html: Annotated[str | None, Field(description="New body as HTML; replaces the whole current body. Omit to keep the body. Use notes_append_to_note to add text instead.")] = None,
+    folder_id: Annotated[str | None, Field(description="folder_id from notes_list_folders to move the note into. Omit to keep its folder.")] = None,
+    tags: Annotated[list[str] | None, Field(description=_TAGS_DESCRIPTION)] = None,
+) -> NoteResponse | ErrorResponse:
     try:
         folder_id = folder_id or None
         current = _bridge().get_note(note_id)
         # Both the note's current folder and any destination must be allowed.
         ensure_action_allowed("notes_update_note", current.account_name, current.folder_name)
-        target_folder = _folder_info(folder_id)
-        if target_folder is not None:
-            ensure_action_allowed("notes_update_note", target_folder.account_name, target_folder.name)
+        target_folder = _folder_info(folder_id) if folder_id is not None else None
+        target_account = target_folder.account_name if target_folder is not None else current.account_name
+        target_folder_name = target_folder.name if target_folder is not None else current.folder_name
+        ensure_action_allowed("notes_update_note", target_account, target_folder_name)
         note = _bridge().update_note(note_id, title=title, body_html=body_html, folder_id=folder_id, tags=tags)
         return NoteResponse(note=note)
     except SafetyError as exc:
@@ -389,7 +421,11 @@ def notes_update_note(note_id: str, title: str | None = None, body_html: str | N
     annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_append_to_note(note_id: str, body_text: str | None = None, body_html: str | None = None) -> NoteResponse | ErrorResponse:
+def notes_append_to_note(
+    note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)],
+    body_text: Annotated[str | None, Field(description="Plain text to append; each line becomes a paragraph. Ignored when body_html is given.")] = None,
+    body_html: Annotated[str | None, Field(description="HTML to append to the end of the note. Provide this or body_text.")] = None,
+) -> NoteResponse | ErrorResponse:
     try:
         current = _bridge().get_note(note_id)
         ensure_action_allowed("notes_append_to_note", current.account_name, current.folder_name)
@@ -414,7 +450,7 @@ def notes_append_to_note(note_id: str, body_text: str | None = None, body_html: 
     annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_delete_note(note_id: str) -> DeleteNoteResponse | ErrorResponse:
+def notes_delete_note(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> DeleteNoteResponse | ErrorResponse:
     try:
         current = _bridge().get_note(note_id)
         ensure_action_allowed("notes_delete_note", current.account_name, current.folder_name)
@@ -429,17 +465,20 @@ def notes_delete_note(note_id: str) -> DeleteNoteResponse | ErrorResponse:
 @mcp.tool(
     title="Move Note",
     description="Move a note to a different folder.",
-    annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=False),
+    annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_move_note(note_id: str, folder_id: str) -> MoveNoteResponse | ErrorResponse:
+def notes_move_note(
+    note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)],
+    folder_id: Annotated[str, Field(description="folder_id of the destination folder, from notes_list_folders.")],
+) -> MoveNoteResponse | ErrorResponse:
     try:
+        current = _bridge().get_note(note_id)
+        ensure_action_allowed("notes_move_note", current.account_name, current.folder_name)
         # Required here: "" must fail as FOLDER_NOT_FOUND, never mean "no move".
         target_folder = _folder_info(folder_id)
         target_account = target_folder.account_name if target_folder is not None else None
         ensure_action_allowed("notes_move_note", target_account, target_folder.name if target_folder is not None else None)
-        current = _bridge().get_note(note_id)
-        ensure_action_allowed("notes_move_note", current.account_name, current.folder_name)
         note = _bridge().move_note(note_id, folder_id)
         return MoveNoteResponse(note=note)
     except SafetyError as exc:
@@ -449,12 +488,16 @@ def notes_move_note(note_id: str, folder_id: str) -> MoveNoteResponse | ErrorRes
 
 
 @mcp.tool(
-    title="Create Folder",
+    title="Create Notes Folder",
     description="Create a new folder in an Apple Notes account or nested folder.",
     annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_create_folder(folder_name: str, account_name: str, parent_folder_id: str | None = None) -> FolderMutationResponse | ErrorResponse:
+def notes_create_folder(
+    folder_name: Annotated[str, Field(description="Name of the new folder. Must not be empty.")],
+    account_name: Annotated[str, Field(description="Exact Notes account name from notes_list_accounts, for example iCloud or On My Mac.")],
+    parent_folder_id: Annotated[str | None, Field(description="folder_id from notes_list_folders to nest the new folder inside. Omit for a top-level folder.")] = None,
+) -> FolderMutationResponse | ErrorResponse:
     try:
         if not folder_name.strip():
             raise ValueError("folder_name must not be empty")
@@ -477,13 +520,17 @@ def notes_create_folder(folder_name: str, account_name: str, parent_folder_id: s
 @mcp.tool(
     title="Rename Folder",
     description="Rename an existing folder.",
-    annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=False),
+    annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_rename_folder(folder_id: str, folder_name: str) -> FolderMutationResponse | ErrorResponse:
+def notes_rename_folder(
+    folder_id: Annotated[str, Field(description="folder_id of the folder to rename, from notes_list_folders.")],
+    folder_name: Annotated[str, Field(description="New folder name.")],
+) -> FolderMutationResponse | ErrorResponse:
     try:
         target = _folder_info(folder_id)
         ensure_action_allowed("notes_rename_folder", target.account_name, target.name)
+        ensure_action_allowed("notes_rename_folder", target.account_name, folder_name)
         renamed = _bridge().rename_folder(folder_id, folder_name)
         return FolderMutationResponse(folder=renamed)
     except SafetyError as exc:
@@ -498,15 +545,19 @@ def notes_rename_folder(folder_id: str, folder_name: str) -> FolderMutationRespo
     annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
     structured_output=True,
 )
-def notes_delete_folder(folder_id: str) -> DeleteFolderResponse | ErrorResponse:
+def notes_delete_folder(folder_id: Annotated[str, Field(description="folder_id from notes_list_folders. Deletes the folder together with its notes and subfolders.")]) -> DeleteFolderResponse | ErrorResponse:
     try:
         folder = _folder_info(folder_id)
         ensure_action_allowed("notes_delete_folder", folder.account_name, folder.name)
         # Notes deletes nested subfolders too: each one must pass the allowlist.
         folders = _bridge().list_folders()
         pending = [folder_id]
+        visited = set()
         while pending:
             parent_id = pending.pop()
+            if parent_id in visited:
+                continue
+            visited.add(parent_id)
             for child in folders:
                 if child.parent_folder_id == parent_id:
                     ensure_action_allowed("notes_delete_folder", child.account_name, child.name)
@@ -520,12 +571,12 @@ def notes_delete_folder(folder_id: str) -> DeleteFolderResponse | ErrorResponse:
 
 
 @mcp.tool(
-    title="List Attachments",
+    title="List Note Attachments",
     description="List attachments for a note.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-def notes_list_attachments(note_id: str) -> AttachmentListResponse | ErrorResponse:
+def notes_list_attachments(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> AttachmentListResponse | ErrorResponse:
     try:
         note = _bridge().get_note(note_id)
         ensure_action_allowed("notes_list_attachments", note.account_name, note.folder_name)
@@ -536,7 +587,7 @@ def notes_list_attachments(note_id: str) -> AttachmentListResponse | ErrorRespon
         return _error_response(exc.error_code, exc.message, exc.suggestion)
 
 
-def _serialize_prompt_messages(messages: list[object]) -> list[dict[str, object]]:
+def _serialize_prompt_messages(messages: list[PromptMessage]) -> list[dict[str, object]]:
     return [
         {
             "role": getattr(message, "role", "user"),
@@ -549,7 +600,7 @@ def _serialize_prompt_messages(messages: list[object]) -> list[dict[str, object]
 @mcp.tool(
     title="Notes List Prompts",
     description="Fallback prompt discovery tool for tool-only MCP clients.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
 async def notes_list_prompts() -> dict[str, object]:
@@ -565,12 +616,17 @@ async def notes_list_prompts() -> dict[str, object]:
     name="notes_get_prompt",
     title="Notes Get Prompt",
     description="Fallback prompt rendering tool for tool-only MCP clients.",
-    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True),
+    annotations=ToolAnnotations(read_only_hint=True, idempotent_hint=True, open_world_hint=False),
     structured_output=True,
 )
-async def notes_get_prompt_prompt(name: str, arguments_json: str | None = None) -> dict[str, object]:
+async def notes_get_prompt_prompt(
+    name: Annotated[str, Field(description=_PROMPT_NAME_DESCRIPTION)],
+    arguments_json: Annotated[str | None, Field(description=_PROMPT_ARGUMENTS_DESCRIPTION)] = None,
+) -> dict[str, object]:
     arguments = json.loads(arguments_json) if arguments_json else None
     prompt = await mcp.get_prompt(name, arguments)
+    if isinstance(prompt, InputRequiredResult):
+        return {"ok": False, "name": name, "error": {"error_code": "PROMPT_INPUT_REQUIRED", "message": f"Prompt '{name}' needs client input before it can render."}}
     return {"ok": True, "name": name, "messages": _serialize_prompt_messages(prompt.messages), "message_count": len(prompt.messages)}
 
 
