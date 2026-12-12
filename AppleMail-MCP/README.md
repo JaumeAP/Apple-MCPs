@@ -95,10 +95,10 @@ claude mcp add --transport stdio --scope user apple-mail -- uvx apple-mcp-mail
 Set the mode with `APPLE_MAIL_MCP_SAFETY_PROFILE`:
 
 - `safe_readonly`, read and search only
-- `safe_manage`, read, create drafts, mark, move, delete, and archive threads; nothing that sends mail (new messages, replies, forwards) is allowed
-- `full_access`, full Mail tool surface in this repo, including sending, replying and forwarding
+- `safe_manage`, read, create drafts, reply and forward as drafts, mark, move, delete, and archive threads; this mode sends no mail. Replies and forwards are saved as unsent drafts in Mail for the user to review; switch to `full_access` to send them directly
+- `full_access`, full Mail tool surface in this repo, including new-message sending
 
-Deleting or archiving does not require switching from `safe_manage` to `full_access`. Replying and forwarding send mail immediately, so they need `full_access`.
+Deleting or archiving does not require switching from `safe_manage` to `full_access`.
 
 Defaults depend on how you installed the server:
 
@@ -109,21 +109,30 @@ Defaults depend on how you installed the server:
 
 To change it in Claude Desktop, open Settings > Extensions, choose Apple Mail, click Configure, and set "Mail safety mode". In other clients, set `APPLE_MAIL_MCP_SAFETY_PROFILE` in the server's `env` block and restart the client. If a tool is blocked, its error names the setting and the value to use. An invalid or blank value selects `safe_readonly`, and `mail_health` explains it in `safety_mode_warning`.
 
+To ask before sending or deleting email, add `"APPLE_MAIL_MCP_CONFIRM_ACTIONS": "1"` to the server's `env` block and restart the client. This also applies to replies and forwards that send in `full_access`, and to moves into Trash or Outbox. Drafts still save without a question. With confirmation on, clients that can't show MCP forms cannot send or delete through these tools. Confirmation is off by default. Use `"0"` to turn it off. A blank or mistyped value keeps it on.
+
 Attachments are off until you set `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` (bundle setting: "Mail attachment folder") to a dedicated folder.
+
+## Recipients and threads
+
+Use one address per recipient entry. When Mail cannot identify one account, mailbox or latest message, choose the message directly. Use its current `message_id` for the next action.
 
 ## Draft Windows
 
-By default a new draft stays open in a Mail window so you can review it.
+By default a new draft stays open in a Mail window so you can review it. So does a reply or forward that was saved as a draft.
 
-On a Mac nobody watches, those windows pile up. Set `APPLE_MAIL_MCP_VISIBLE_DRAFTS=false` (bundle setting: "Show Mail drafts on screen", turned off) and every draft is saved to the Drafts mailbox with no window left on screen. The tool result reports `visible: false`.
+On a Mac nobody watches, those windows pile up. Set `APPLE_MAIL_MCP_VISIBLE_DRAFTS=false` (bundle setting: "Show Mail drafts on screen", turned off) and every draft is saved to the Drafts mailbox with no window left on screen. The tool result reports `visible: false`, and for replies and forwards the `note` says to open the draft from Drafts.
 
-- A new draft with `from_account` still opens its window for a moment before it is hidden. A new draft without `from_account` never opens one.
+- A reply, a forward, or a new draft with `from_account` still opens its window for a moment before it is hidden. A new draft without `from_account` never opens one.
 - Mail keeps a hidden draft loaded until Mail next quits. The draft is already saved, so quitting loses nothing.
+- With drafts hidden, a reply or forward draft on a message that is itself in the Drafts mailbox is refused with `DRAFT_SOURCE_UNSUPPORTED`. That reply hung Mail on 1.1.7 ([#110](https://github.com/JonathanRReed/Apple-MCPs/issues/110)), and 1.1.8 and 1.1.9 use the same Mail scripts. The forward was not seen to hang and is refused as a precaution. The refusal has not yet been confirmed against real Mail. Reply to the received message instead, or write a new draft. The [troubleshooting guide](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/troubleshooting.md#replying-to-a-message-in-drafts-with-drafts-hidden) has the details and a one-command check.
 - A draft is hidden only after Mail saved it. If the save fails, the window stays open and the result reports `visible: true`. A new draft that has no window fails with `DRAFT_SAVE_UNCONFIRMED` instead; check Drafts before retrying, because Mail may still save it.
 
 ## Transport
 
 `stdio` is the default and recommended transport. Set `APPLE_MAIL_MCP_TRANSPORT=streamable-http` (with optional `APPLE_MAIL_MCP_HOST` and `APPLE_MAIL_MCP_PORT`) to serve Streamable HTTP instead.
+
+See [how to require a token over HTTP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/README.md#require-a-token-over-http).
 
 ## macOS Permissions
 
@@ -154,6 +163,8 @@ Restart the MCP client after upgrading. A fix merged on GitHub is not available 
 - Run Contacts before any send or reply when the user identifies a person rather than an email address.
 - `tools/list` returns the full Mail tool surface. Context-constrained clients can call `search_tools` first, then `get_tool_info` for the exact Mail tool they plan to call.
 - `mail_search_messages` requires a query string. Use a sender, a subject fragment, or `*` as a wildcard.
+- Without `mailbox`, `mail_search_messages` searches each account's mailbox named `INBOX` or `Inbox`. Pass `mailbox` to search another one.
+- `mail_get_message` sets `body_unavailable: true` when Mail could not read the body. `body_text` is then empty, so try again.
 - Pass `account` (an account name from `mail_list_mailboxes`) to search one account. Without it, accounts are searched in Mail's order and stop once `limit` results are collected, so a busy first account can fill the whole result set and hide mailboxes with the same name in other accounts.
 - There is no list-all recent-mail endpoint.
 - Use `mail_get_thread` when the user means a conversation, not a single message.
@@ -163,7 +174,9 @@ Restart the MCP client after upgrading. A fix merged on GitHub is not available 
 - When Mail must send from a specific identity, pass the exact sender email in `from_account`.
 - `from_account` is applied through Mail's own `sender` property (`Full Name <address>`, with the name quoted when it contains a comma or quote), which needs no extra macOS permissions. Only if Mail does not accept it does the server fall back to picking the From pop-up via System Events, which additionally needs Automation consent for System Events and Accessibility for the process running the server.
 - Every AppleScript call is bounded by `APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS` (whole seconds, default `120`, minimum `5`; an invalid or smaller value uses the default) so a pending macOS consent prompt surfaces as an error instead of a hung request. The default leaves room for slow but legitimate searches: a subject/sender search of a 4,900-message Exchange mailbox took about 56 seconds.
+- If a reply or forward that is saved as a draft times out, the error's `suggestion` says not to retry yet: Mail may have stopped responding. Check that `mail_list_mailboxes` still answers, quit and reopen Mail if it does not, and look in Drafts before trying again.
 - If `mail_send_message`, or a sending `mail_reply_message`, `mail_reply_latest_in_thread` or `mail_forward_message`, times out, the result is `SEND_STATUS_UNKNOWN`, not a failure: Mail may already have sent it. Check the account's Sent mailbox (`mail_search_messages` with `mailbox` set to `Sent Messages`, or the name `mail_list_mailboxes` shows, such as `Sent Items`) before retrying, or the message can go out twice.
+- `sent: true` means Mail accepted the message for sending. A send, reply or forward with no recipients returns `NO_RECIPIENTS` and sends nothing, and `SEND_NOT_CONFIRMED` means Mail returned false, so check Sent and Outbox before retrying.
 
 ## Related
 

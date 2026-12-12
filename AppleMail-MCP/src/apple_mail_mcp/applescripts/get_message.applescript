@@ -1,3 +1,6 @@
+use framework "Foundation"
+use scripting additions
+
 on joinText(theItems, separatorValue)
     if (count of theItems) is 0 then
         return ""
@@ -33,6 +36,11 @@ on sanitizeText(valueText)
     set safeText to my replaceText(safeText, (character id 8233), " ")
     return safeText
 end sanitizeText
+
+on date_to_epoch(dateValue)
+    set cocoaDate to current application's NSDate's dateWithTimeInterval:0 sinceDate:dateValue
+    return ((current application's NSNumber's numberWithDouble:(cocoaDate's timeIntervalSince1970()))'s stringValue()) as text
+end date_to_epoch
 
 on joinRecipientAddresses(recipientItems, separatorValue)
     set addresses to {}
@@ -104,8 +112,6 @@ on mailboxHoldingMessage(matchedMailboxes, numericMessageId)
     error "MESSAGE_NOT_FOUND"
 end mailboxHoldingMessage
 
--- The resolver's only question to Mail, in its own handler so the tests can
--- answer it without Mail.
 on mailboxHoldsMessage(candidateMailbox, numericMessageId)
     tell application "Mail"
         return (count of (get every message of candidateMailbox whose id is numericMessageId)) > 0
@@ -125,13 +131,10 @@ on run argv
     tell application "Mail"
         -- Resolve concrete Mail objects instead of retaining repeat-loop item
         -- references (issue #23). Refuse a duplicate account name rather than guessing;
-        -- a duplicate mailbox name is settled by the message id (mailboxHoldingMessage).
         set sourceAccount to my requireSingleMatch((get every account whose name is accountName), "ACCOUNT_NOT_FOUND", "ACCOUNT_AMBIGUOUS")
         set sourceMailbox to my mailboxHoldingMessage((get every mailbox of sourceAccount whose name is mailboxName), numericMessageId)
 
-        -- Use the ID from search, scoped to its original account and mailbox.
         -- Mail's "message id" is a separate property; use a numeric-id filter.
-        -- No global search or automatic mutation retry if the message has moved.
         try
             set targetMessage to (get first message of sourceMailbox whose id is numericMessageId)
         on error errorMessage number errorNumber
@@ -151,8 +154,11 @@ on run argv
         end try
 
         set dateText to ""
+        set dateEpoch to ""
         try
-            set dateText to my sanitizeText((date received of targetMessage) as «class isot» as string)
+            set receivedDate to (get date received of targetMessage)
+            set dateText to my sanitizeText(receivedDate as «class isot» as string)
+            if receivedDate is not missing value then set dateEpoch to my date_to_epoch(receivedDate)
         end try
 
         set toAddresses to ""
@@ -171,6 +177,7 @@ on run argv
         end try
 
         set bodyText to ""
+        set bodyUnavailable to false
         try
             with timeout of 10 seconds
                 set rawBody to content of targetMessage
@@ -181,6 +188,8 @@ on run argv
                     end if
                 end if
             end timeout
+        on error
+            set bodyUnavailable to true
         end try
 
         set attachmentNames to {}
@@ -191,7 +200,7 @@ on run argv
         end try
         set attachmentText to my joinText(attachmentNames, listSeparator)
 
-        set rowText to my sanitizeText(accountName) & fieldSeparator & my sanitizeText(mailboxName) & fieldSeparator & my sanitizeText(appleId) & fieldSeparator & subjectText & fieldSeparator & senderText & fieldSeparator & toAddresses & fieldSeparator & ccAddresses & fieldSeparator & dateText & fieldSeparator & my boolText(isRead) & fieldSeparator & bodyText & fieldSeparator & attachmentText
+        set rowText to my sanitizeText(accountName) & fieldSeparator & my sanitizeText(mailboxName) & fieldSeparator & my sanitizeText(appleId) & fieldSeparator & subjectText & fieldSeparator & senderText & fieldSeparator & toAddresses & fieldSeparator & ccAddresses & fieldSeparator & dateText & fieldSeparator & my boolText(isRead) & fieldSeparator & bodyText & fieldSeparator & attachmentText & fieldSeparator & dateEpoch & fieldSeparator & my boolText(bodyUnavailable)
         return rowText & recordSeparator
     end tell
 end run

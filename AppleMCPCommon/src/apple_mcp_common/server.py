@@ -7,6 +7,8 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, InputRequiredResult
 from starlette.applications import Starlette
 
+from apple_mcp_common.confirmation import ConfirmationRounds
+from apple_mcp_common.http_auth import RequireBearerToken, load_http_token
 from apple_mcp_common.runtime import loopback_transport_security
 
 
@@ -33,19 +35,30 @@ def flag_failed_tool_result(result: CallToolResult, *, wrapped: bool) -> CallToo
 class AppleMCPServer(MCPServer[Any]):
     """MCPServer whose ``ok: false`` tool results are reported with ``isError: true``.
 
-    Its Streamable HTTP app also refuses any host but the three loopback names
-    and always checks Host and Origin.
+    Its Streamable HTTP app refuses any host but the three loopback names, always
+    checks Host and Origin, and requires bearer authentication before creating or
+    serving an HTTP session.
     """
+
+    def __init__(self, *args: Any, env_prefix: str | None = None, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._env_prefix = env_prefix
+        self._confirmation_rounds = ConfirmationRounds()
 
     def streamable_http_app(self, *, transport_security: TransportSecuritySettings | None = None, host: str = "127.0.0.1", **kwargs: Any) -> Starlette:
         if transport_security is None:
             transport_security = loopback_transport_security(host)
-        return super().streamable_http_app(transport_security=transport_security, host=host, **kwargs)
+        if not self._env_prefix or not self._env_prefix.strip():
+            raise ValueError("Streamable HTTP requires env_prefix to configure bearer authentication.")
+        token = load_http_token(self._env_prefix)
+        app = super().streamable_http_app(transport_security=transport_security, host=host, **kwargs)
+        app.add_middleware(RequireBearerToken, token=token)
+        return app
 
     async def call_tool(
         self, name: str, arguments: dict[str, Any], context: Context[Any, Any] | None = None
     ) -> CallToolResult | InputRequiredResult:
-        result = await super().call_tool(name, arguments, context)
+        result = await self._confirmation_rounds.run(super().call_tool, name, arguments, context)
         if not isinstance(result, CallToolResult):
             return result
         tool = self._tool_manager.get_tool(name)

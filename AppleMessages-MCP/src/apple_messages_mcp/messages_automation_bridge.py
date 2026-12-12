@@ -1,12 +1,20 @@
 from __future__ import annotations
 
+import os
 import platform
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
 from pathlib import Path
 from typing import Required, TypedDict
+
+from apple_mcp_common.apple_events import AppleEventFailure, classify_apple_event_error
+from apple_mcp_common.safety import how_to_set
+from apple_messages_mcp.config import ALLOWED_ROOTS_ENV_VAR
+
+_ALLOWED_ROOTS_TITLE = "Folders Messages may send files from"
 
 
 class SendResult(TypedDict, total=False):
@@ -23,11 +31,20 @@ _OSASCRIPT_TIMEOUT_SECONDS = 30
 
 
 class MessagesAutomationBridgeError(Exception):
-    def __init__(self, error_code: str, message: str, suggestion: str | None = None) -> None:
+    def __init__(
+        self, error_code: str, message: str, suggestion: str | None = None, *, apple_event_failure: AppleEventFailure | None = None,
+    ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.message = message
         self.suggestion = suggestion
+        self.apple_event_failure = apple_event_failure
+
+    @property
+    def send_outcome_unknown(self) -> bool:
+        return self.error_code in _UNCERTAIN_SEND_CODES or (
+            self.apple_event_failure is not None and self.apple_event_failure.kind == "timeout"
+        )
 
 
 # Messages' AppleScript "service type" enumerators on macOS 15+ (sdef: SMS, iMessage, RCS).
@@ -38,7 +55,6 @@ _NO_ACCOUNT_ERROR_NUMBER = 9001
 # Messages to report how the transfer ended.
 _TRANSFER_WAIT_SECONDS = 20
 _TRANSFER_POLL_SECONDS = 1
-# After these a send may still be in progress or may already have gone out.
 _UNCERTAIN_SEND_CODES = frozenset({"SEND_STATUS_UNKNOWN", "AUTOMATION_TIMEOUT"})
 # Messages' scripting dictionary gained the RCS service type in macOS 15.
 _RCS_MIN_MACOS = 15
@@ -82,10 +98,6 @@ def _rcs_scriptable() -> bool:
 class MessagesAutomationBridge:
     def __init__(self, allowed_roots: tuple[Path, ...] = ()) -> None:
         self.allowed_roots = allowed_roots
-
-    def automation_accessible(self) -> bool:
-        accessible, _ = self.automation_access_diagnostic()
-        return accessible
 
     def automation_access_diagnostic(self) -> tuple[bool, MessagesAutomationBridgeError | None]:
         try:
@@ -174,12 +186,13 @@ class MessagesAutomationBridge:
         if "\0" in f"{recipient}{file_path}{text or ''}":
             raise MessagesAutomationBridgeError("INVALID_INPUT", "recipient, file_path and text must not contain a NUL character", "Remove the character and retry.")
 
-        attachment = self._ensure_attachment_allowed(file_path)
+        attachment = self.resolve_attachment(file_path)
         wanted, _ = self._service_preference(service_name, None)
         try:
             known_transfers = set(self._outgoing_transfers())
         except MessagesAutomationBridgeError as exc:
-            raise MessagesAutomationBridgeError(exc.error_code, f"Nothing was sent: {exc.message}", "It is safe to retry.") from exc
+            suggestion = exc.apple_event_failure.suggestion if exc.apple_event_failure else "It is safe to retry."
+            raise MessagesAutomationBridgeError(exc.error_code, f"Nothing was sent: {exc.message}", suggestion) from exc
         staged = self._stage_attachment(attachment)
         script = f'''
         on run argv
@@ -196,23 +209,25 @@ class MessagesAutomationBridge:
             self._confirm_transfer(staged, attachment, known_transfers)
         except MessagesAutomationBridgeError as exc:
             # A send that may still be in progress may need its file, so that one stays.
-            if staged != attachment and exc.error_code not in _UNCERTAIN_SEND_CODES:
+            if not exc.send_outcome_unknown:
                 shutil.rmtree(staged.parent, ignore_errors=True)
             raise
-        # The text follows only a confirmed file, so a failed send leaves no
-        # caption for a file that never arrived.
         if text and text.strip():
             try:
                 self.send_message(recipient, text, service_name=used)
             except MessagesAutomationBridgeError as exc:
-                uncertain = exc.error_code in _UNCERTAIN_SEND_CODES
+                uncertain = exc.send_outcome_unknown
                 reason = exc.message.replace(" Nothing was sent.", "")
+                if uncertain:
+                    suggestion = "Check the conversation before sending the text again. Do not send the file again."
+                elif exc.apple_event_failure:
+                    suggestion = f"{exc.apple_event_failure.suggestion} Do not send the file again."
+                else:
+                    suggestion = "Send only the text. Do not send the file again."
                 raise MessagesAutomationBridgeError(
                     exc.error_code,
                     f"The file was sent, but {'Messages did not confirm the text' if uncertain else 'the text was not'}: {reason}",
-                    "Check the conversation before sending the text again. Do not send the file again."
-                    if uncertain
-                    else "Send only the text. Do not send the file again.",
+                    suggestion,
                 ) from exc
         return {
             "sent": True,
@@ -223,23 +238,123 @@ class MessagesAutomationBridge:
         }
 
     def _stage_attachment(self, attachment: Path) -> Path:
-        # Messages is sandboxed and can fail to read a file in a user folder
-        # such as Downloads, so it gets a private copy inside its own
-        # attachments folder. Each copy has its own folder to keep its file name.
-        # Without access to that folder, the transfer check reports the outcome.
+        # Messages is sandboxed and can fail to read a file in a user folder,
+        # so verified regular-file bytes are copied privately inside Messages'
+        # own attachments folder before Messages consumes them. Each copy has
+        # its own private folder to keep its file name. Staging fails closed.
+        roots = self._resolved_allowed_roots()
         try:
-            staging = Path.home() / "Library" / "Messages" / "Attachments" / "apple-mcp"
-            staging.mkdir(exist_ok=True)
-            folder = Path(tempfile.mkdtemp(dir=staging))
-        except OSError:
-            return attachment
-        staged = folder / attachment.name
+            canonical = attachment.resolve(strict=True)
+        except FileNotFoundError as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"No file at: {attachment}", "Check the path; only a single file can be sent.") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"Could not read: {attachment}", "Check the path and its folder's permissions.") from exc
+        if not self._is_under_roots(canonical, roots):
+            raise self._outside_roots_error(str(attachment), roots)
         try:
-            shutil.copyfile(attachment, staged)
-            return staged
-        except OSError:
-            shutil.rmtree(folder, ignore_errors=True)
-            return attachment
+            attachment_stat = os.lstat(attachment)
+        except OSError as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"Could not read: {attachment}", "Check the path and its folder's permissions.") from exc
+        if not stat.S_ISREG(attachment_stat.st_mode):
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"No file at: {attachment}", "Check the path; only a single file can be sent.")
+        if canonical != attachment:
+            raise self._outside_roots_error(str(attachment), roots)
+
+        src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            src_fd = os.open(attachment, src_flags)
+        except OSError as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"Could not read: {attachment}", "Check the path and its folder's permissions.") from exc
+
+        folder: Path | None = None
+        try:
+            with os.fdopen(src_fd, "rb") as src_file:
+                src_fd = -1
+                src_stat = os.fstat(src_file.fileno())
+                if not stat.S_ISREG(src_stat.st_mode):
+                    raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"No file at: {attachment}", "Check the path; only a single file can be sent.")
+                if (src_stat.st_dev, src_stat.st_ino) != (attachment_stat.st_dev, attachment_stat.st_ino):
+                    raise MessagesAutomationBridgeError(
+                        "STAGING_FAILED",
+                        f"The attachment changed while being staged: {attachment}. Nothing was sent.",
+                        "Ensure the file is not replaced during send and retry.",
+                    )
+                try:
+                    if attachment.resolve(strict=True) != canonical:
+                        raise MessagesAutomationBridgeError(
+                            "STAGING_FAILED",
+                            f"The attachment path changed while being staged: {attachment}. Nothing was sent.",
+                            "Ensure the file and its parent folders are not modified during send and retry.",
+                        )
+                except OSError as exc:
+                    raise MessagesAutomationBridgeError(
+                        "STAGING_FAILED",
+                        f"Could not verify the attachment while staging: {attachment}. Nothing was sent.",
+                        "Check the file and retry.",
+                    ) from exc
+
+                home = Path.home()
+                attachments_dir = home / "Library" / "Messages" / "Attachments"
+                staging = attachments_dir / "apple-mcp"
+                for candidate in (home / "Library", home / "Library" / "Messages", attachments_dir, staging):
+                    if candidate.is_symlink():
+                        raise MessagesAutomationBridgeError(
+                            "STAGING_FAILED",
+                            "The Messages attachment staging path is a symbolic link.",
+                            "Remove the symbolic link under ~/Library/Messages/Attachments and retry.",
+                        )
+                try:
+                    staging.mkdir(mode=0o700, exist_ok=True)
+                    staging_stat = os.lstat(staging)
+                    if not stat.S_ISDIR(staging_stat.st_mode):
+                        raise MessagesAutomationBridgeError(
+                            "STAGING_FAILED",
+                            "The Messages attachment staging path is not a directory.",
+                            "Remove the conflicting entry under ~/Library/Messages/Attachments and retry.",
+                        )
+                    os.chmod(staging, 0o700)
+                    folder = Path(tempfile.mkdtemp(dir=staging))
+                    os.chmod(folder, 0o700)
+                except MessagesAutomationBridgeError:
+                    if folder is not None:
+                        shutil.rmtree(folder, ignore_errors=True)
+                    raise
+                except OSError as exc:
+                    if folder is not None:
+                        shutil.rmtree(folder, ignore_errors=True)
+                    raise MessagesAutomationBridgeError(
+                        "STAGING_FAILED",
+                        f"Could not prepare private staging for the attachment: {attachment}. Nothing was sent.",
+                        "Turn on Full Disk Access for the app running this server if it is off, verify ~/Library/Messages/Attachments exists and is writable, check free disk space, then retry.",
+                    ) from exc
+
+                name = attachment.name
+                if not name or name in {".", ".."} or "/" in name or "\0" in name:
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise MessagesAutomationBridgeError("INVALID_INPUT", f"Unsupported attachment filename: {name!r}", "Provide a path to a regular file.")
+
+                staged = folder / name
+                dst_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                dst_fd = -1
+                try:
+                    dst_fd = os.open(staged, dst_flags, 0o600)
+                    os.fchmod(dst_fd, 0o600)
+                    with os.fdopen(dst_fd, "wb") as dst_file:
+                        dst_fd = -1
+                        shutil.copyfileobj(src_file, dst_file)
+                    return staged
+                except OSError as exc:
+                    if dst_fd >= 0:
+                        os.close(dst_fd)
+                    shutil.rmtree(folder, ignore_errors=True)
+                    raise MessagesAutomationBridgeError(
+                        "STAGING_FAILED",
+                        f"Could not copy the attachment into private staging: {attachment}. Nothing was sent.",
+                        "Turn on Full Disk Access for the app running this server if it is off, check free disk space, then retry.",
+                    ) from exc
+        finally:
+            if src_fd >= 0:
+                os.close(src_fd)
 
     def _outgoing_transfers(self) -> dict[str, tuple[str, str]]:
         """Return each outgoing file transfer's name and status by id."""
@@ -269,9 +384,11 @@ class MessagesAutomationBridge:
     def _confirm_transfer(self, staged: Path, attachment: Path, known_transfers: set[str]) -> None:
         deadline = time.monotonic() + _TRANSFER_WAIT_SECONDS
         while True:
+            failure = None
             try:
                 transfers = self._outgoing_transfers()
-            except MessagesAutomationBridgeError:
+            except MessagesAutomationBridgeError as exc:
+                failure = exc.apple_event_failure
                 transfers = {}
             # Messages exposes no path or recipient to tie a transfer to this
             # send, so a second new transfer of this name is treated as unknown.
@@ -280,42 +397,92 @@ class MessagesAutomationBridge:
                 raise MessagesAutomationBridgeError(
                     "ATTACHMENT_NOT_DELIVERED",
                     f"Messages could not send the file: {attachment}. No text was sent.",
-                    "The file could not be copied where Messages can read it. Turn on Full Disk Access for the app running this server if it is off, check free disk space, then retry."
-                    if staged == attachment
-                    else "Check that the file opens and that Messages is signed in, then retry.",
+                    "Check that the file opens and that Messages is signed in, then retry.",
                 )
             if statuses == ["finished"]:
                 return
             if len(statuses) > 1 or time.monotonic() >= deadline:
+                suggestion = "Check the conversation in Messages before sending again."
+                if failure:
+                    suggestion = f"{suggestion} {failure.suggestion}"
                 raise MessagesAutomationBridgeError(
                     "SEND_STATUS_UNKNOWN",
                     f"Messages has not confirmed the file was sent: {attachment}. It may still go out. No text was sent.",
-                    "Check the conversation in Messages before sending again.",
+                    suggestion,
                 )
             time.sleep(_TRANSFER_POLL_SECONDS)
 
-    def _ensure_attachment_allowed(self, path: str) -> Path:
-        # An attachment leaves this Mac, so like every other file tool it stays
-        # inside the allowed folders. The resolved path is what gets sent, so
-        # `..` and symbolic links cannot leave them.
-        try:
-            resolved = Path(path).expanduser().resolve(strict=False)
-        except (OSError, RuntimeError, ValueError) as exc:
-            raise MessagesAutomationBridgeError("INVALID_INPUT", f"Could not resolve the attachment path: {path!r}", "Provide an absolute path to a file.") from exc
-        roots = tuple(root.resolve(strict=False) for root in self.allowed_roots)
-        if not any(resolved != root and resolved.is_relative_to(root) for root in roots):
-            folders = ", ".join(str(root) for root in roots)
+    def _resolved_allowed_roots(self) -> tuple[Path, ...]:
+        if not self.allowed_roots:
             raise MessagesAutomationBridgeError(
                 "PATH_NOT_ALLOWED",
-                # Named as given: the resolved path would show where a link inside a folder points.
-                f"Attachment is outside the allowed folders: {path}",
-                f"Send a file inside one of these folders: {folders}. Set APPLE_MESSAGES_MCP_ALLOWED_ROOTS (in Claude Desktop: \"Folders Messages may send files from\") to change them.",
+                f"Attachments are disabled because {ALLOWED_ROOTS_ENV_VAR} is not configured.",
+                f"Attachments are off by default. To enable them, {how_to_set(ALLOWED_ROOTS_ENV_VAR, '<folder path>', _ALLOWED_ROOTS_TITLE)}.",
             )
+        resolved_roots: list[Path] = []
+        for root in self.allowed_roots:
+            if "\0" in str(root):
+                continue
+            try:
+                expanded = root.expanduser()
+                if not expanded.is_absolute():
+                    continue
+                resolved = expanded.resolve(strict=True)
+            except (OSError, RuntimeError, ValueError):
+                continue
+            if resolved == resolved.parent or not resolved.is_dir():
+                continue
+            resolved_roots.append(resolved)
+        if not resolved_roots:
+            raise MessagesAutomationBridgeError(
+                "PATH_NOT_ALLOWED",
+                f"Attachments are disabled because no valid folder is configured in {ALLOWED_ROOTS_ENV_VAR}.",
+                f"Configure an existing dedicated folder (not '/'). To fix it, {how_to_set(ALLOWED_ROOTS_ENV_VAR, '<folder path>', _ALLOWED_ROOTS_TITLE)}.",
+            )
+        return tuple(resolved_roots)
+
+    @staticmethod
+    def _is_under_roots(target: Path, roots: tuple[Path, ...]) -> bool:
+        return any(target != root and target.is_relative_to(root) for root in roots)
+
+    @staticmethod
+    def _outside_roots_error(path: str, roots: tuple[Path, ...]) -> MessagesAutomationBridgeError:
+        folders = ", ".join(str(root) for root in roots)
+        return MessagesAutomationBridgeError(
+            "PATH_NOT_ALLOWED",
+            f"Attachment is outside the allowed folders: {path}",
+            f"Send a file inside one of these folders: {folders}. Set {ALLOWED_ROOTS_ENV_VAR} (in Claude Desktop: \"{_ALLOWED_ROOTS_TITLE}\") to change them.",
+        )
+
+    def resolve_attachment(self, path: str) -> Path:
+        roots = self._resolved_allowed_roots()
+        if "\0" in path:
+            raise MessagesAutomationBridgeError("INVALID_INPUT", f"Could not resolve the attachment path: {path!r}", "Provide an absolute path to a file.")
         try:
-            is_file = resolved.is_file()
+            expanded = Path(path).expanduser()
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise MessagesAutomationBridgeError("INVALID_INPUT", f"Could not resolve the attachment path: {path!r}", "Provide an absolute path to a file.") from exc
+        if not expanded.is_absolute():
+            raise MessagesAutomationBridgeError("INVALID_INPUT", f"Attachment path must be absolute: {path!r}", "Provide an absolute path to a file.")
+        try:
+            candidate = expanded.resolve(strict=False)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise MessagesAutomationBridgeError("INVALID_INPUT", f"Could not resolve the attachment path: {path!r}", "Provide an absolute path to a file.") from exc
+        if not self._is_under_roots(candidate, roots):
+            raise self._outside_roots_error(path, roots)
+        try:
+            resolved = expanded.resolve(strict=True)
+        except FileNotFoundError as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"No file at: {candidate}", "Check the path; only a single file can be sent.") from exc
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"Could not read: {candidate}", "Check the path and its folder's permissions.") from exc
+        if not self._is_under_roots(resolved, roots):
+            raise self._outside_roots_error(path, roots)
+        try:
+            file_stat = os.lstat(resolved)
         except OSError as exc:
             raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"Could not read: {resolved}", "Check the path and its folder's permissions.") from exc
-        if not is_file:
+        if not stat.S_ISREG(file_stat.st_mode):
             raise MessagesAutomationBridgeError("FILE_NOT_FOUND", f"No file at: {resolved}", "Check the path; only a single file can be sent.")
         return resolved
 
@@ -446,12 +613,18 @@ class MessagesAutomationBridge:
             ) from exc
         if completed.returncode != 0:
             message = completed.stderr.strip() or completed.stdout.strip() or "Messages automation failed."
+            failure = classify_apple_event_error(message, "Messages")
+            if failure and failure.kind == "automation_denied":
+                raise MessagesAutomationBridgeError("PERMISSION_DENIED", message, failure.suggestion, apple_event_failure=failure)
             lowered = message.lower()
-            if "not authorized" in lowered or "-1743" in lowered:
+            if failure is None and ("not authorized" in lowered or "-1743" in lowered):
                 raise MessagesAutomationBridgeError(
                     "PERMISSION_DENIED",
                     "macOS denied automation access to Messages.",
                     "Allow automation access for the host app or terminal and retry.",
                 )
-            raise MessagesAutomationBridgeError("AUTOMATION_FAILED", message, "Inspect Messages.app state and retry.")
+            raise MessagesAutomationBridgeError(
+                "AUTOMATION_FAILED", message, failure.suggestion if failure else "Inspect Messages.app state and retry.",
+                apple_event_failure=failure,
+            )
         return completed.stdout.strip()

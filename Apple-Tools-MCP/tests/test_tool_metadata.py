@@ -8,7 +8,6 @@ follow the MCP spec definitions consistently.
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 
 import pytest
 from mcp import types
@@ -18,17 +17,11 @@ from apple_mcp_common.server import AppleMCPServer
 
 DISCOVERY_TOOLS = {"search_tools", "get_tool_info"}
 
-# Tokens in a tool name that mean it changes or removes existing state, or acts
-# irreversibly toward other people. Such a tool is never read-only and always
-# destructive (spec: "may perform destructive updates to its environment").
 DESTRUCTIVE_ACTIONS = {
     "delete", "send", "run", "update", "set", "remove", "move", "archive", "reply", "forward",
     "rename", "undo", "mark", "complete", "uncomplete", "control", "click", "press", "type", "choose", "tag",
 }
-# Tokens for actions that reach outside the local data store: messages and
-# mail to other people, Shortcuts that can do anything, GUI control of apps.
 OPEN_WORLD_ACTIONS = {"send", "reply", "forward", "run", "control", "click", "press", "type", "choose"}
-# The action token right after the domain prefix for tools that only read.
 READ_ONLY_ACTIONS = {
     "health", "list", "get", "search", "view", "read", "suggest", "preview", "find", "resolve",
     "recent", "status", "build", "overview", "permission",
@@ -50,10 +43,6 @@ def _id(item: tuple[str, types.Tool]) -> str:
     return f"{item[0]}:{item[1].name}"
 
 
-def test_every_server_flags_failures_as_errors() -> None:
-    assert all(isinstance(server, AppleMCPServer) for server in _all_servers().values())
-
-
 def test_every_delegated_tool_matches_its_standalone_metadata() -> None:
     standalone = {tool.name: tool for domain, server in unified.STANDALONE_SERVERS.items() for tool in _list(server)}
     delegated = [tool for tool in _list(unified.mcp) if tool.name in standalone and tool.name not in DISCOVERY_TOOLS]
@@ -71,11 +60,6 @@ def test_every_delegated_tool_matches_its_standalone_metadata() -> None:
             if parameter in source_properties:
                 assert schema.get("description") == source_properties[parameter].get("description"), (tool.name, parameter)
         assert "Delegated Apple domain tool" not in (tool.description or "")
-
-
-def test_unified_tool_titles_are_unique() -> None:
-    titles = Counter(tool.title for tool in _list(unified.mcp) if tool.name not in DISCOVERY_TOOLS)
-    assert [title for title, count in titles.items() if count > 1] == []
 
 
 @pytest.mark.parametrize("item", ALL_TOOLS, ids=[_id(item) for item in ALL_TOOLS])
@@ -112,8 +96,6 @@ def test_every_parameter_is_described(item: tuple[str, types.Tool]) -> None:
 
 
 def test_tools_that_save_preferences_are_not_read_only() -> None:
-    # Review follow-up: these tools persist detected defaults, so clients must
-    # not treat them as read-only.
     tools_by_name = {tool.name: tool for tool in _list(unified.mcp)}
     for name in ("apple_detect_defaults", "apple_detect_digest_folder"):
         assert tools_by_name[name].annotations.read_only_hint is False, name

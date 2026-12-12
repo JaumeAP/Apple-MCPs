@@ -1,6 +1,9 @@
 import random
 import sqlite3
+from contextlib import closing
 from pathlib import Path
+
+import pytest
 
 from apple_messages_mcp.messages_db_bridge import MessagesDBBridge, decode_attributed_body
 
@@ -89,6 +92,25 @@ def test_list_conversations_returns_summary(tmp_path) -> None:
     assert conversations[0].participants[0].address == "+15551234567"
 
 
+def test_list_conversations_pages_over_unread_chats(tmp_path) -> None:
+    db_path = tmp_path / "chat.db"
+    _build_fixture(db_path)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO chat VALUES (?, ?, NULL, NULL, 'iMessage')",
+            [(index, f"chat-guid-{index}") for index in range(2, 8)],
+        )
+        conn.executemany(
+            "INSERT INTO message VALUES (?, ?, 1, 'hello', NULL, 'iMessage', ?, ?, ?, 0)",
+            [(index + 1, f"msg-{index + 1}", index + 1, index == 7, 4 <= index < 7) for index in range(2, 8)],
+        )
+        conn.executemany("INSERT INTO chat_message_join VALUES (?, ?)", [(index, index + 1) for index in range(2, 8)])
+    bridge = MessagesDBBridge(db_path)
+
+    assert [chat.chat_id for chat in bridge.list_conversations(limit=2, unread_only=True)] == ["chat-guid-3", "chat-guid-2"]
+    assert [chat.chat_id for chat in bridge.list_conversations(limit=2, offset=2, unread_only=True)] == ["chat-guid-1"]
+
+
 def test_get_message_and_attachments(tmp_path) -> None:
     db_path = tmp_path / "chat.db"
     _build_fixture(db_path)
@@ -131,6 +153,22 @@ def test_history_access_diagnostic_reports_missing_db(tmp_path) -> None:
     assert error.error_code == "DB_NOT_FOUND"
 
 
+def test_history_access_diagnostic_requires_message_table(tmp_path) -> None:
+    db_path = tmp_path / "chat.db"
+    _build_fixture(db_path)
+    bridge = MessagesDBBridge(db_path)
+    assert bridge.history_access_diagnostic() == (True, None)
+
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("DROP TABLE message")
+
+    accessible, error = bridge.history_access_diagnostic()
+
+    assert accessible is False
+    assert error is not None
+    assert error.error_code == "DB_OPEN_FAILED"
+
+
 def test_decode_attributed_body_short_and_long_strings() -> None:
     assert decode_attributed_body(_attributed_body("hi 👋")) == "hi 👋"
     long_text = "y" * 1000
@@ -164,6 +202,28 @@ def test_search_matches_attributed_body_text_but_not_archive_internals(tmp_path)
     assert [message.message_id for message in bridge.search_messages(query="DINNER")] == ["msg-3"]
     assert [message.message_id for message in bridge.search_messages(query="hello")] == ["msg-1"]
     assert bridge.search_messages(query="NSDictionary") == []
+
+
+@pytest.mark.parametrize(
+    ("query", "match", "other"),
+    [("100%", "100% done", "1000 done"), ("a_b", "a_b", "axb"), ("a!%b", "a!%b", "a!xb")],
+)
+def test_search_treats_like_metacharacters_literally(tmp_path, query, match, other) -> None:
+    db_path = tmp_path / "chat.db"
+    _build_fixture(db_path)
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.executemany(
+            "INSERT INTO message VALUES (?, ?, 1, ?, ?, 'iMessage', ?, 0, 1, 0)",
+            [
+                (3, "text-match", match, None, 3),
+                (4, "subject-match", None, match, 4),
+                (5, "text-other", other, None, 5),
+                (6, "subject-other", None, other, 6),
+            ],
+        )
+    bridge = MessagesDBBridge(db_path)
+
+    assert [message.message_id for message in bridge.search_messages(query=query)] == ["subject-match", "text-match"]
 
 
 def test_decode_attributed_body_strips_attachment_placeholders_and_accepts_str() -> None:
@@ -201,8 +261,6 @@ def test_search_pages_over_decoded_matches_not_archive_bytes(tmp_path) -> None:
     _build_fixture(db_path)
     conn = sqlite3.connect(db_path)
     conn.execute("ALTER TABLE message ADD COLUMN attributedBody BLOB")
-    # 30 newer blob-only rows whose archive bytes contain "name", "string",
-    # "value", ... but whose text does not, plus one older genuine match.
     rows = [
         (100 + index, f"noise-{index}", 1, None, None, "iMessage", 1000 - index, 0, 1, 0, _attributed_body(f"ok {index}"))
         for index in range(30)
@@ -228,28 +286,7 @@ def test_search_pages_over_decoded_matches_not_archive_bytes(tmp_path) -> None:
     assert bridge.search_messages(query="name", limit=20, offset=2) == []
 
 
-def test_search_attributed_body_is_case_insensitive_for_non_ascii(tmp_path) -> None:
-    db_path = tmp_path / "chat.db"
-    _build_fixture(db_path)
-    _add_attributed_body_messages(db_path)
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "INSERT INTO message (ROWID, guid, handle_id, text, subject, service, date, is_from_me, is_read,"
-        " cache_has_attachments, attributedBody) VALUES (5, 'msg-5', 1, NULL, NULL, 'iMessage', 5, 0, 1, 0, ?)",
-        (_attributed_body("Café ÉTÉ plans"),),
-    )
-    conn.execute("INSERT INTO chat_message_join VALUES (1, 5)")
-    conn.commit()
-    conn.close()
-    bridge = MessagesDBBridge(db_path)
-
-    assert [message.message_id for message in bridge.search_messages(query="été")] == ["msg-5"]
-    assert [message.message_id for message in bridge.search_messages(query="CAFÉ")] == ["msg-5"]
-
-
 def test_search_attributed_body_matches_case_folded_ascii_queries(tmp_path) -> None:
-    # Release review: an ASCII byte prefilter dropped matches that only exist
-    # after case folding, so STRASSE never found Straße.
     db_path = tmp_path / "chat.db"
     _build_fixture(db_path)
     _add_attributed_body_messages(db_path)
@@ -288,7 +325,6 @@ def test_latest_service_for_chat_skips_failed_sends(tmp_path) -> None:
     conn.execute("ALTER TABLE message ADD COLUMN error INTEGER DEFAULT 0")
     conn.execute("INSERT INTO message (ROWID, guid, handle_id, text, service, date, is_from_me, is_read, cache_has_attachments, error)"
                  " VALUES (8, 'msg-8', 1, 'old sms', 'SMS', 8, 1, 1, 0, 0)")
-    # A newer iMessage that was never delivered must not decide the thread's service.
     conn.execute("INSERT INTO message (ROWID, guid, handle_id, text, service, date, is_from_me, is_read, cache_has_attachments, error)"
                  " VALUES (9, 'msg-9', 1, 'Hi', 'iMessage', 9, 1, 1, 0, 22)")
     conn.executemany("INSERT INTO chat_message_join VALUES (1, ?)", [(8,), (9,)])

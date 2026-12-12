@@ -130,11 +130,10 @@ def test_safe_readonly_sends_nothing(monkeypatch) -> None:
 
 @pytest.mark.parametrize("mode", ["safe_manage", "full_access"])
 def test_safe_manage_and_full_access_both_send(monkeypatch, mode) -> None:
-    # Documented: "safe_manage: also send messages, replies, and attachments. full_access: same as safe_manage".
     _configure(monkeypatch, mode)
     bridge, _ = _sweep(monkeypatch)
     assert set(bridge.sends()) == {"send_message", "send_attachment"}
-    assert bridge.sends().count("send_message") == 2  # a new message and a one-to-one reply
+    assert bridge.sends().count("send_message") == 2
 
 
 @pytest.fixture
@@ -155,22 +154,23 @@ def folders(tmp_path: Path, monkeypatch) -> dict[str, Any]:
         reached.append("outgoing_transfers")
         raise BridgeReached("the attachment passed the folder check and reached Messages")
 
-    # The first thing send_attachment does after the folder check is ask Messages
-    # about its transfers; stopping there proves the check passed without sending.
     monkeypatch.setattr(MessagesAutomationBridge, "_outgoing_transfers", reach_messages)
     return {"files": files_root, "messages": messages_root, "private": private, "reached": reached}
 
 
-def test_attachment_roots_ignore_the_files_roots(monkeypatch, folders) -> None:
+def test_attachments_are_disabled_by_default_even_when_files_roots_are_set(monkeypatch, folders) -> None:
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]))
 
-    refused = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
+    shared = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
+    private = tools.messages_send_attachment("+15550000000", str(folders["private"] / "secret.txt"))
 
-    assert refused.ok is False and refused.error.error_code == "PATH_NOT_ALLOWED"
+    assert shared.ok is False and shared.error.error_code == "PATH_NOT_ALLOWED"
+    assert "APPLE_MESSAGES_MCP_ALLOWED_ROOTS" in shared.error.message
+    assert private.ok is False and private.error.error_code == "PATH_NOT_ALLOWED"
     assert folders["reached"] == []
 
 
-def test_messages_roots_set_the_attachment_folders(monkeypatch, folders) -> None:
+def test_messages_roots_opt_in_allows_only_configured_messages_folders(monkeypatch, folders) -> None:
     _configure(
         monkeypatch,
         "full_access",
@@ -186,12 +186,13 @@ def test_messages_roots_set_the_attachment_folders(monkeypatch, folders) -> None
     assert folders["reached"] == ["outgoing_transfers"]
 
 
-def test_blank_messages_roots_fall_back_like_unset(monkeypatch, folders) -> None:
+def test_blank_messages_roots_keep_attachments_disabled(monkeypatch, folders) -> None:
     # Claude Desktop bundles pass "" when the setting is left empty.
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]), APPLE_MESSAGES_MCP_ALLOWED_ROOTS="")
-    refused = tools.messages_send_attachment("+15550000000", str(folders["private"] / "secret.txt"))
+    refused = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
     assert refused.ok is False and refused.error.error_code == "PATH_NOT_ALLOWED"
-    assert load_settings().allowed_roots == tuple(Path.home() / name for name in ("Downloads", "Desktop", "Documents"))
+    assert load_settings().allowed_roots == ()
+    assert folders["reached"] == []
 
 
 ESCAPES = {
@@ -211,3 +212,76 @@ def test_attachment_escapes_through_the_tool_are_refused(monkeypatch, folders, e
 
     assert result.ok is False and result.error.error_code == "PATH_NOT_ALLOWED"
     assert folders["reached"] == []
+
+
+def test_required_confirmation_without_forms_blocks_messages_sends(monkeypatch):
+    _configure(monkeypatch, "full_access", APPLE_MESSAGES_MCP_CONFIRM_SENDS="1")
+    bridge, outcomes = _sweep(monkeypatch)
+
+    assert not bridge.sends()
+    for action in MANAGE_ACTIONS:
+        error = json.loads(outcomes[action])["result"]["error"]
+        assert error["error_code"] == "CONFIRMATION_UNAVAILABLE"
+        assert "APPLE_MESSAGES_MCP_CONFIRM_SENDS" in error["message"]
+
+
+def test_attachment_tool_refuses_fifo_and_relative_paths(monkeypatch, folders) -> None:
+    import os
+
+    _configure(monkeypatch, "full_access", APPLE_MESSAGES_MCP_ALLOWED_ROOTS=str(folders["files"]))
+    fifo = folders["files"] / "named-pipe"
+    os.mkfifo(fifo)
+    monkeypatch.chdir(folders["files"])
+
+    fifo_result = tools.messages_send_attachment("+15550000000", str(fifo))
+    rel_result = tools.messages_send_attachment("+15550000000", "shared.txt")
+
+    assert fifo_result.ok is False and fifo_result.error.error_code == "FILE_NOT_FOUND"
+    assert rel_result.ok is False and rel_result.error.error_code == "INVALID_INPUT"
+    assert folders["reached"] == []
+
+
+def test_attachment_tool_stages_privately_and_fails_closed_while_text_send_works(monkeypatch, tmp_path) -> None:
+    import stat
+
+    home = tmp_path / "home"
+    allowed = (tmp_path / "allowed").resolve()
+    allowed.mkdir()
+    sample = allowed / "note.txt"
+    sample.write_text("verified-content")
+
+    sent_scripts: list[list[str]] = []
+
+    def fake_run(command, **kwargs):
+        script = command[2]
+        if "every file transfer" in script:
+            output = f"t-1\t{sample.name}\tfinished\n" if sent_scripts else ""
+            return subprocess.CompletedProcess(command, 0, output, "")
+        sent_scripts.append(command)
+        return subprocess.CompletedProcess(command, 0, "iMessage", "")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+
+    # Normal text message works with no attachment roots configured.
+    _configure(monkeypatch, "full_access")
+    text_result = tools.messages_send_message("+15550000000", "hello")
+    assert text_result.ok is True and text_result.sent is True
+    assert len(sent_scripts) == 1
+
+    # Missing staging directory fails closed when opted in.
+    sent_scripts.clear()
+    _configure(monkeypatch, "full_access", APPLE_MESSAGES_MCP_ALLOWED_ROOTS=str(allowed))
+    stage_fail = tools.messages_send_attachment("+15550000000", str(sample))
+    assert stage_fail.ok is False and stage_fail.error.error_code == "STAGING_FAILED"
+    assert sent_scripts == []
+
+    # With private staging available, verified bytes are staged privately and sent.
+    (home / "Library" / "Messages" / "Attachments").mkdir(parents=True)
+    ok_result = tools.messages_send_attachment("+15550000000", str(sample))
+    assert ok_result.ok is True and ok_result.sent is True
+    assert len(sent_scripts) == 1
+    staged_path = Path(sent_scripts[0][-1])
+    assert staged_path != sample
+    assert staged_path.read_text() == "verified-content"
+    assert stat.S_IMODE(staged_path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(staged_path.stat().st_mode) == 0o600

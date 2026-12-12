@@ -3,7 +3,7 @@
   "manifest_version": "0.4",
   "name": "apple-messages",
   "display_name": "Apple Messages",
-  "version": "1.1.9",
+  "version": "1.1.11",
   "description": "Read Messages history on macOS and send or reply through Messages.app.",
   "long_description": "Local MCP server for Apple Messages on macOS. Uses the local Messages SQLite database for history, search, and attachment metadata when Full Disk Access is available, and uses Messages.app automation for send and reply actions.",
   "icon": "icon.png",
@@ -42,7 +42,7 @@
     "messages_allowed_roots": {
       "type": "string",
       "title": "Folders Messages may send files from",
-      "description": "Optional comma-separated folder paths for attachments; ~ means your home folder. Leave empty to use Desktop, Documents and Downloads. Sets APPLE_MESSAGES_MCP_ALLOWED_ROOTS.",
+      "description": "Optional comma-separated folder paths for attachments; ~ means your home folder. Leave empty to keep attachments disabled. Sets APPLE_MESSAGES_MCP_ALLOWED_ROOTS.",
       "required": false,
       "default": ""
     }

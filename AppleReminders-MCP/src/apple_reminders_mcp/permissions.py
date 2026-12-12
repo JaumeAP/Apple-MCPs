@@ -30,16 +30,24 @@ class SafetyError(Exception):
         self.suggestion = suggestion
 
 
-def ensure_action_allowed(action: str, list_name: str | None = None) -> None:
+def _ensure_list_allowed(
+    allowed_lists: tuple[str, ...],
+    list_name: str | None,
+    *,
+    filter_lists: bool = False,
+) -> None:
+    if allowed_lists and list_name not in allowed_lists and not (list_name is None and filter_lists):
+        raise SafetyError(
+            "LIST_BLOCKED",
+            f"Reminder list '{list_name}' is not in the allowed list set.",
+            "Use a list named in APPLE_REMINDERS_MCP_ALLOWED_LISTS, or ask the user to add this list to that setting (Claude Desktop: \"Allowed reminder lists\" in the extension settings) or clear it, then restart the MCP client.",
+        )
+
+
+def ensure_mode_allowed(action: str) -> None:
     settings = load_settings()
 
     if action in READ_ACTIONS:
-        if list_name is not None and settings.allowed_lists and list_name not in settings.allowed_lists:
-            raise SafetyError(
-                "LIST_BLOCKED",
-                f"Reminder list '{list_name}' is not in the allowed list set.",
-                "Use a list named in APPLE_REMINDERS_MCP_ALLOWED_LISTS, or ask the user to add this list to that setting (Claude Desktop: \"Allowed reminder lists\" in the extension settings) or clear it, then restart the MCP client.",
-            )
         return
 
     if action in MANAGE_ACTIONS:
@@ -48,12 +56,6 @@ def ensure_action_allowed(action: str, list_name: str | None = None) -> None:
                 "WRITE_BLOCKED",
                 f"Action '{action}' is blocked because {SAFETY_ENV_VAR} is '{settings.safety_mode}'.",
                 safety_block_suggestion(SAFETY_ENV_VAR, "safe_manage", settings.safety_mode),
-            )
-        if list_name is not None and settings.allowed_lists and list_name not in settings.allowed_lists:
-            raise SafetyError(
-                "LIST_BLOCKED",
-                f"Reminder list '{list_name}' is not in the allowed list set.",
-                "Use a list named in APPLE_REMINDERS_MCP_ALLOWED_LISTS, or ask the user to add this list to that setting (Claude Desktop: \"Allowed reminder lists\" in the extension settings) or clear it, then restart the MCP client.",
             )
         return
 
@@ -64,12 +66,6 @@ def ensure_action_allowed(action: str, list_name: str | None = None) -> None:
                 f"Action '{action}' requires {SAFETY_ENV_VAR}=full_access (current: '{settings.safety_mode}').",
                 safety_block_suggestion(SAFETY_ENV_VAR, "full_access", settings.safety_mode),
             )
-        if list_name is not None and settings.allowed_lists and list_name not in settings.allowed_lists:
-            raise SafetyError(
-                "LIST_BLOCKED",
-                f"Reminder list '{list_name}' is not in the allowed list set.",
-                "Use a list named in APPLE_REMINDERS_MCP_ALLOWED_LISTS, or ask the user to add this list to that setting (Claude Desktop: \"Allowed reminder lists\" in the extension settings) or clear it, then restart the MCP client.",
-            )
         return
 
     raise SafetyError(
@@ -77,3 +73,16 @@ def ensure_action_allowed(action: str, list_name: str | None = None) -> None:
         f"Action '{action}' is not recognized by the safety policy.",
         "Update the permissions layer before exposing new tools.",
     )
+
+
+def ensure_action_allowed(action: str, list_name: str | None = None, *, filter_lists: bool = False) -> None:
+    settings = load_settings()
+    ensure_mode_allowed(action)
+
+    if action in READ_ACTIONS:
+        _ensure_list_allowed(settings.allowed_lists, list_name, filter_lists=filter_lists)
+        return
+
+    if action in MANAGE_ACTIONS or action in FULL_ACCESS_ACTIONS:
+        _ensure_list_allowed(settings.allowed_lists, list_name)
+        return

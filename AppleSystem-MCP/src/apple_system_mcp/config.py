@@ -4,7 +4,6 @@ from functools import lru_cache
 from pathlib import Path
 
 GUI_ALLOWED_APPS_ENV_VAR = "APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS"
-# Title of the matching Claude Desktop extension setting (MCPB user_config).
 GUI_ALLOWED_APPS_TITLE = "Apps that accept GUI input"
 
 
@@ -44,7 +43,7 @@ def load_settings() -> Settings:
     ).expanduser()
     return Settings(
         server_name="Apple System MCP",
-        version="1.1.9",
+        version="1.1.11",
         safety_mode=safety_mode,
         transport=os.environ.get("APPLE_SYSTEM_MCP_TRANSPORT", "stdio").strip().lower() or "stdio",
         host=os.environ.get("APPLE_SYSTEM_MCP_HOST", "127.0.0.1"),

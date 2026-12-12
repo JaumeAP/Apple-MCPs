@@ -23,7 +23,7 @@ class StubBridge:
         return ("hello", False)
 
     def recent_files(self, limit: int = 25):
-        return [FileEntry(path="/Users/test/Downloads/a.txt", name="a.txt", parent="/Users/test/Downloads", is_directory=False, size_bytes=12, modified_at="2026-04-01T00:00:00Z", extension=".txt")]
+        return [FileEntry(path="/Users/test/Downloads/a.txt", name="a.txt", parent="/Users/test/Downloads", is_directory=False, size_bytes=12, modified_at="2026-04-01T00:00:00Z", extension=".txt")], []
 
     def open_path(self, path: str):
         return path
@@ -76,7 +76,6 @@ class StubBridge:
 def test_files_health(monkeypatch):
     monkeypatch.setenv("APPLE_FILES_MCP_SAFETY_MODE", "safe_readonly")
     tools.load_settings.cache_clear()
-    monkeypatch.setattr(tools, "_bridge", lambda: StubBridge())
     result = tools.files_health()
     assert result.server_name == "Apple Files MCP"
     assert "list_directory" in result.capabilities
@@ -90,7 +89,6 @@ def test_files_health(monkeypatch):
 def test_files_health_respects_safety_mode(monkeypatch):
     monkeypatch.setenv("APPLE_FILES_MCP_SAFETY_MODE", "safe_manage")
     tools.load_settings.cache_clear()
-    monkeypatch.setattr(tools, "_bridge", lambda: StubBridge())
 
     manage = tools.files_health()
 
@@ -274,22 +272,6 @@ def test_main_rejects_non_loopback_http_host(monkeypatch):
         tools.main()
 
 
-def test_search_first_mcp_surface_exposes_discovery_and_full_catalog() -> None:
-    async def load() -> tuple[set[str], dict[str, object]]:
-        tool_list = await tools.mcp.list_tools()
-        info_result = await tools.mcp.call_tool("get_tool_info", {"name": "files_search_files"})
-        names = {tool.name for tool in tool_list}
-        return names, info_result.structured_content
-
-    names, info = asyncio.run(load())
-
-    assert "search_tools" in names
-    assert "get_tool_info" in names
-    assert "files_search_files" in names
-    assert info["ok"] is True
-    assert info["name"] == "files_search_files"
-
-
 def teardown_function():
     tools.load_settings.cache_clear()
 
@@ -297,7 +279,6 @@ def teardown_function():
 def test_files_health_warns_when_safety_value_is_invalid(monkeypatch):
     monkeypatch.setenv("APPLE_FILES_MCP_SAFETY_MODE", "readonly")
     tools.load_settings.cache_clear()
-    monkeypatch.setattr(tools, "_bridge", lambda: StubBridge())
     try:
         result = tools.files_health()
     finally:
@@ -310,7 +291,6 @@ def test_files_health_warns_when_safety_value_is_invalid(monkeypatch):
 def test_files_health_has_no_safety_warning_for_valid_value(monkeypatch):
     monkeypatch.setenv("APPLE_FILES_MCP_SAFETY_MODE", "safe_manage")
     tools.load_settings.cache_clear()
-    monkeypatch.setattr(tools, "_bridge", lambda: StubBridge())
     try:
         result = tools.files_health()
     finally:

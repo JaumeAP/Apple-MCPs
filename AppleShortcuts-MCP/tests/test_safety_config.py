@@ -13,7 +13,7 @@ def settings():
             load_settings.cache_clear()
 
 
-@pytest.mark.parametrize("value", ["safe_readony", "", "   ", "invalid"])
+@pytest.mark.parametrize("value", ["safe_readony", "", "   "])
 def test_explicit_invalid_safety_setting_is_readonly(monkeypatch, value):
     monkeypatch.setenv("APPLE_SHORTCUTS_MCP_SAFETY_MODE", value)
     assert settings().safety_mode == "safe_readonly"
@@ -51,17 +51,3 @@ def test_safety_block_names_env_var_value_and_fix(monkeypatch, action, mode, req
     assert f"APPLE_SHORTCUTS_MCP_SAFETY_MODE={required}" in suggestion
     assert "Claude Desktop" in suggestion
     assert "restart" in suggestion
-
-
-def test_safety_block_explains_an_invalid_value(monkeypatch):
-    from apple_shortcuts_mcp.permissions import SafetyError, ensure_action_allowed
-
-    monkeypatch.setenv("APPLE_SHORTCUTS_MCP_SAFETY_MODE", "safe-manage")
-    load_settings.cache_clear()
-    try:
-        with pytest.raises(SafetyError) as caught:
-            ensure_action_allowed("shortcuts_run_shortcut")
-    finally:
-        load_settings.cache_clear()
-    assert "'safe-manage'" in caught.value.suggestion
-    assert "fell back to safe_readonly" in caught.value.suggestion

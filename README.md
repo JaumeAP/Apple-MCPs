@@ -47,7 +47,7 @@ Restart your client after installing or upgrading. Call `search_tools` with `cal
 
 For Claude Desktop, download a server's `.mcpb` bundle from [Releases](https://github.com/JonathanRReed/Apple-MCPs/releases) and double-click it. To change its safety modes or folders later, open Settings > Extensions, choose the extension, and click Configure.
 
-Read [SECURITY.md](SECURITY.md) before you connect an agent: it lists what each safety mode allows and which defaults let an agent send or delete without a setting change. For other clients, set app-specific safety modes and directories in the server's `env` settings, then restart the client. An explicitly invalid or blank safety setting selects `safe_readonly`; the domain's health tool reports this in `safety_mode_warning`, and blocked tools name the exact setting to change. Unset settings keep each domain's documented default. One default differs by install method: Mail is `safe_manage` for `uvx` and `pip` installs, but `full_access` in the Claude Desktop bundles, which have always shipped that way. Set `APPLE_MAIL_MCP_SAFETY_PROFILE` (or the bundle's "Mail safety mode" setting) to choose. The [configuration guide](Apple-Tools-MCP/README.md) lists defaults and options. Mail attachments are disabled until you set `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` to a dedicated directory. Files tools only access `APPLE_FILES_MCP_ALLOWED_ROOTS`. Messages sends attachments only from those folders unless `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` is set, and Shortcuts takes input files and writes output only there unless `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` is set; macOS may impose further restrictions.
+Read [SECURITY.md](SECURITY.md) before you connect an agent: it lists what each safety mode allows, each default, the folder and calendar allowlists, and which defaults let an agent send or delete without a setting change. For other clients, set app-specific safety modes and directories in the server's `env` settings, then restart the client. The [configuration guide](Apple-Tools-MCP/README.md) lists defaults and options.
 
 ## Choose a server
 
@@ -86,7 +86,23 @@ For calls from Python, use the metadata in `generated/tool_catalogs/` and wrappe
 
 `stdio` is the default. To use Streamable HTTP, set `APPLE_<DOMAIN>_MCP_TRANSPORT=streamable-http` and the matching `_HOST` and `_PORT` variables.
 
-HTTP must bind to `127.0.0.1`, `::1`, or `localhost`; any other address, including network and wildcard binds, is refused. Requests with a foreign `Host` header, or a foreign or `null` `Origin`, are rejected, which stops ordinary websites and DNS rebinding; a page served from `localhost` or `127.0.0.1` is accepted. HTTP has no authentication: while it runs, any program or user account on the same Mac can call the tools. Prefer `stdio`, and do not expose HTTP through a tunnel or public proxy.
+HTTP must bind to `127.0.0.1`, `::1`, or `localhost`; any other address, including network and wildcard binds, is refused. Every HTTP request must carry a valid bearer token before the server creates or serves an MCP session. Requests with a foreign `Host` header, or a foreign or `null` `Origin`, are also rejected, which stops ordinary websites and DNS rebinding. Prefer `stdio`, and do not expose HTTP through a tunnel or public proxy.
+
+### Require a token over HTTP
+
+Streamable HTTP requires a bearer token by default. On first start, the server creates a `0600` token file in `~/.apple-mcps/http/APPLE_<DOMAIN>_MCP.token` inside a `0700` folder and reuses it on restart. Configure your client to send `Authorization: Bearer <token>` on every HTTP request. Authentication applies only to HTTP, and `stdio` ignores these settings.
+
+If your launcher already supplies secrets through environment variables, set `APPLE_<DOMAIN>_MCP_HTTP_TOKEN`. Use a token generated from at least 32 random bytes, for example with `openssl rand -hex 32`. The server uses that value instead of the token file. Leaving `APPLE_<DOMAIN>_MCP_HTTP_AUTH=1` set remains valid, while setting `APPLE_<DOMAIN>_MCP_HTTP_AUTH=0` refuses to start.
+
+For Codex, add the following to `~/.codex/config.toml`. If the unified server uses its generated token, run `export APPLE_TOOLS_BEARER_TOKEN="$(cat ~/.apple-mcps/http/APPLE_AGENT_MCP.token)"` in the shell you use to start Codex. See the [Codex MCP configuration reference](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#streamable-http-servers).
+
+```toml
+[mcp_servers.apple_tools]
+url = "http://127.0.0.1:8000/mcp"
+bearer_token_env_var = "APPLE_TOOLS_BEARER_TOKEN"
+```
+
+### Stored state
 
 Apple-Tools-MCP stores defaults in `~/.apple-tools-mcp/preferences.json`, configurable through `APPLE_AGENT_MCP_STATE_FILE`. It stores recent actions in `~/.apple-tools-mcp/actions.json` for audit and undo.
 
@@ -116,17 +132,26 @@ bash scripts/inspector_smoke.sh
 uv run python scripts/protocol_smoke.py
 ```
 
-For the official conformance suite, start the server in a separate terminal:
+For the official conformance suite, create a disposable test token and start the server in the background. Run both commands in the same shell at the repository root.
 
 ```bash
+test_token="$(openssl rand -hex 32)"
+APPLE_AGENT_MCP_HTTP_TOKEN="$test_token" \
 APPLE_AGENT_MCP_TRANSPORT=streamable-http \
 APPLE_AGENT_MCP_PORT=8765 \
 APPLE_AGENT_MCP_CONFORMANCE_MODE=1 \
-./Apple-Tools-MCP/start.sh
+./Apple-Tools-MCP/start.sh &
+server_pid=$!
 ```
 
+Once the server is listening, run the client.
+
 ```bash
+APPLE_MCP_CONFORMANCE_TOKEN="$test_token" \
+NODE_OPTIONS="--import=./scripts/conformance-auth.mjs" \
 npx -y @modelcontextprotocol/conformance@0.2.0-alpha.12 server --url http://127.0.0.1:8765/mcp --requirements 2026-07-28
+kill "$server_pid"
+unset test_token server_pid
 ```
 
 Conformance mode registers test fixtures. Use it only for protocol validation. [CI](.github/workflows) runs lint, macOS and Linux tests, generated-file checks, Inspector smoke checks, and conformance tests.

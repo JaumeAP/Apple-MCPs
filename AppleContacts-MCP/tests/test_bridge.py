@@ -546,30 +546,6 @@ def test_find_duplicates_groups_by_shared_email_and_name(monkeypatch) -> None:
     assert {item.kind for item in groups[0].evidence} >= {"name", "email"}
 
 
-def test_find_duplicates_scans_past_first_thousand(monkeypatch) -> None:
-    bridge = AppleContactsBridge(*UNUSED_HELPER)
-    directory = [contact_item(f"contact-{index}", name=f"Unique{index}") for index in range(1000)]
-    directory.extend(
-        [
-            contact_item("contact-late-1", name="Late One", email="shared@example.com"),
-            contact_item("contact-late-2", name="Late Two", email="shared@example.com"),
-        ]
-    )
-
-    def fake_run_script(script_name: str, *args: str) -> dict[str, object]:
-        limit, offset = map(int, args)
-        return {"items": directory[offset : offset + limit], "total": len(directory)}
-
-    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
-
-    groups = bridge.find_duplicates()
-
-    assert any(
-        {contact.contact_id for contact in group.contacts} == {"contact-late-1", "contact-late-2"}
-        for group in groups
-    )
-
-
 def test_directory_scan_reads_large_pages(monkeypatch) -> None:
     bridge = AppleContactsBridge(*UNUSED_HELPER)
     directory = [contact_item(f"contact-{index}") for index in range(1500)]

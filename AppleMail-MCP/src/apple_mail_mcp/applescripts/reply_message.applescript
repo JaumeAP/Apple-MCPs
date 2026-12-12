@@ -21,14 +21,6 @@ on sanitizeText(valueText)
     return safeText
 end sanitizeText
 
-on normalizeText(valueText)
-    if valueText is missing value then
-        return ""
-    end if
-    set normalizedText to do shell script "/bin/echo " & quoted form of (valueText as text) & " | /usr/bin/tr '[:upper:]' '[:lower:]'"
-    return normalizedText
-end normalizeText
-
 on boolText(flagValue)
     if flagValue then
         return "true"
@@ -40,77 +32,81 @@ on resolveAccountBySender(senderRaw)
     if senderRaw is "" then
         return missing value
     end if
+    set matchedAccounts to {}
     tell application "Mail"
         -- Return a concrete account, not a live `item N of every account`
         -- loop reference (issue #23).
         repeat with accountRef in (get every account)
             set candidateAccount to contents of accountRef
+            set didMatch to false
             try
                 if (name of candidateAccount as text) is senderRaw then
-                    return candidateAccount
+                    set didMatch to true
                 end if
             end try
-            try
-                if (email addresses of candidateAccount) contains senderRaw then
-                    return candidateAccount
-                end if
-            end try
+            if not didMatch then
+                try
+                    repeat with addressRef in (email addresses of candidateAccount)
+                        ignoring case
+                            if (addressRef as text) is senderRaw then
+                                set didMatch to true
+                                exit repeat
+                            end if
+                        end ignoring
+                    end repeat
+                end try
+            end if
+            if didMatch then
+                set end of matchedAccounts to candidateAccount
+            end if
         end repeat
     end tell
-    error "ACCOUNT_NOT_FOUND"
+    if (count of matchedAccounts) is 0 then error "ACCOUNT_NOT_FOUND"
+    if (count of matchedAccounts) > 1 then error "ACCOUNT_AMBIGUOUS"
+    return item 1 of matchedAccounts
 end resolveAccountBySender
 
-on primaryEmailForAccount(theAccount)
-    tell application "Mail"
-        try
-            return item 1 of (email addresses of theAccount) as text
-        end try
-    end tell
-    return ""
-end primaryEmailForAccount
-
 on senderMatches(candidateText, senderRaw, senderEmail)
-    set normalizedCandidate to my normalizeText(candidateText)
-    if senderEmail is not "" then
-        set normalizedEmail to my normalizeText(senderEmail)
-        if normalizedCandidate contains normalizedEmail then
-            return true
-        end if
+    if senderEmail is "" then
+        return false
     end if
-    if senderRaw is not "" then
-        set normalizedSender to my normalizeText(senderRaw)
-        if normalizedCandidate contains normalizedSender then
-            return true
-        end if
+    set candidateAddress to my senderAddress(candidateText)
+    if candidateAddress is "" then
+        return false
     end if
-    return false
+    ignoring case
+        return candidateAddress is senderEmail
+    end ignoring
 end senderMatches
 
-on currentSenderMatches(senderRaw, senderEmail)
-    tell application "System Events"
-        tell process "Mail"
-            set frontmost to true
-            set composeWindow to front window
-            repeat with popupRef in every pop up button of composeWindow
-                try
-                    set currentValue to value of popupRef as text
-                    if my senderMatches(currentValue, senderRaw, senderEmail) then
-                        return currentValue
-                    end if
-                end try
-            end repeat
-        end tell
+on verifyMessageSender(theMessage, senderEmail)
+    if senderEmail is "" then
+        return ""
+    end if
+    set currentSender to ""
+    tell application "Mail"
+        try
+            set currentSender to (sender of theMessage) as text
+        end try
     end tell
+    ignoring case
+        if my senderAddress(currentSender) is senderEmail then
+            return currentSender
+        end if
+    end ignoring
     return ""
-end currentSenderMatches
+end verifyMessageSender
 
-on selectSenderPopup(senderRaw, senderEmail)
+on selectSenderPopup(theMessage, senderRaw, senderEmail)
+    if senderEmail is "" then
+        error "SENDER_EMAIL_NOT_FOUND"
+    end if
     tell application "Mail" to activate
     repeat with attemptIndex from 1 to 5
         delay 0.3
-        set currentMatch to my currentSenderMatches(senderRaw, senderEmail)
-        if currentMatch is not "" then
-            return currentMatch
+        set verifiedSender to my verifyMessageSender(theMessage, senderEmail)
+        if verifiedSender is not "" then
+            return verifiedSender
         end if
         tell application "System Events"
             tell process "Mail"
@@ -132,9 +128,9 @@ on selectSenderPopup(senderRaw, senderEmail)
                     if matchingItem is not missing value then
                         click matchingItem
                         delay 0.4
-                        set updatedMatch to my currentSenderMatches(senderRaw, senderEmail)
-                        if updatedMatch is not "" then
-                            return updatedMatch
+                        set verifiedSender to my verifyMessageSender(theMessage, senderEmail)
+                        if verifiedSender is not "" then
+                            return verifiedSender
                         end if
                     end if
                     key code 53
@@ -161,9 +157,11 @@ on emailForAccount(theAccount, senderRaw)
             set addressList to email addresses of theAccount
             if senderRaw contains "@" then
                 repeat with addressRef in addressList
-                    if (addressRef as text) is senderRaw then
-                        return addressRef as text
-                    end if
+                    ignoring case
+                        if (addressRef as text) is senderRaw then
+                            return addressRef as text
+                        end if
+                    end ignoring
                 end repeat
             end if
             return item 1 of addressList as text
@@ -192,8 +190,7 @@ end quotedDisplayName
 
 on senderStringForAccount(senderEmail, senderName)
     -- Never fall back to the raw account name: Mail ignores it, and the
-    -- read-back could still "match" it. An empty result sends applySender
-    -- to the From pop-up instead.
+    -- read-back could still "match" it. An empty result fails closed.
     if senderEmail is "" then
         return ""
     end if
@@ -206,13 +203,29 @@ end senderStringForAccount
 on senderAddress(senderText)
     -- "Full Name <addr>" -> "addr"; a bare address is returned unchanged.
     set addressText to senderText as text
-    if addressText contains "<" and addressText contains ">" then
+    if addressText contains "<" or addressText contains ">" then
         set previousDelimiters to AppleScript's text item delimiters
         set AppleScript's text item delimiters to "<"
-        set addressText to last text item of addressText
+        set openParts to text items of addressText
+        if (count of openParts) is not 2 then
+            set AppleScript's text item delimiters to previousDelimiters
+            return ""
+        end if
+        set afterOpen to item 2 of openParts
         set AppleScript's text item delimiters to ">"
-        set addressText to first text item of addressText
+        set closeParts to text items of afterOpen
         set AppleScript's text item delimiters to previousDelimiters
+        if (count of closeParts) is not 2 then
+            return ""
+        end if
+        set trailingText to item 2 of closeParts
+        repeat while trailingText starts with " "
+            set trailingText to text 2 thru -1 of trailingText
+        end repeat
+        if trailingText is not "" then
+            return ""
+        end if
+        set addressText to item 1 of closeParts
     end if
     repeat while addressText starts with " "
         set addressText to text 2 thru -1 of addressText
@@ -246,7 +259,7 @@ on applySender(theMessage, senderRaw, senderEmail, senderString)
         end ignoring
     end if
     -- The account's address could not be read, or Mail did not take it.
-    return my selectSenderPopup(senderRaw, senderEmail)
+    return my selectSenderPopup(theMessage, senderRaw, senderEmail)
 end applySender
 
 on parseMessageID(rawId)
@@ -285,6 +298,17 @@ on quotedOriginal(theMessage)
     return "On " & originalDate & ", " & originalSender & " wrote:" & linefeed & linefeed & "> " & my replaceText(originalText, linefeed, linefeed & "> ")
 end quotedOriginal
 
+on firstUnapprovedAddress(actualAddresses, approvedText)
+    set previousDelimiters to AppleScript's text item delimiters
+    set AppleScript's text item delimiters to ASCII character 29
+    set approvedAddresses to text items of approvedText
+    set AppleScript's text item delimiters to previousDelimiters
+    repeat with actualAddress in actualAddresses
+        if (actualAddress as text) is not in approvedAddresses then return actualAddress as text
+    end repeat
+    return ""
+end firstUnapprovedAddress
+
 on run argv
     set accountName to item 1 of argv
     set mailboxName to item 2 of argv
@@ -293,12 +317,12 @@ on run argv
     set replyBody to item 4 of argv
     set replyAllFlag to item 5 of argv
     set senderRaw to item 6 of argv
-    -- "false" leaves the reply open in Mail as an unsent draft for the user to review.
     set sendNow to true
     if (count of argv) ≥ 7 then set sendNow to ((item 7 of argv) is not "false")
-    -- "false" hides a saved draft's window so none is left on screen.
     set showDraft to true
     if (count of argv) ≥ 8 then set showDraft to ((item 8 of argv) is not "false")
+    set approvedText to ""
+    if (count of argv) ≥ 9 then set approvedText to item 9 of argv
 
     set fieldSeparator to ASCII character 31
     set recordSeparator to ASCII character 30
@@ -327,15 +351,12 @@ on run argv
         end try
         if (id of targetMessage) is not numericMessageId then error "MESSAGE_ID_MISMATCH"
 
-        -- Resolve the sender before opening a compose window, so an unknown
-        -- account fails with ACCOUNT_NOT_FOUND without leaving a stray draft.
         if senderRaw is not "" then
             set matchedAccount to my resolveAccountBySender(senderRaw)
             set senderEmail to my emailForAccount(matchedAccount, senderRaw)
             set senderString to my senderStringForAccount(senderEmail, my fullNameForAccount(matchedAccount))
         end if
 
-        -- A message whose text can't be read still gets the reply, unquoted.
         set replyText to replyBody
         try
             set replyText to replyBody & linefeed & linefeed & my quotedOriginal(targetMessage)
@@ -359,10 +380,16 @@ on run argv
     set draftVisible to true
     tell application "Mail"
         set sentOk to false
+        if sendNow and approvedText is not "" then
+            -- Mail chooses the reply's recipients. Send only if the user saw every one.
+            set actualAddresses to (address of every to recipient of replyMessage) & (address of every cc recipient of replyMessage) & (address of every bcc recipient of replyMessage)
+            if my firstUnapprovedAddress(actualAddresses, approvedText) is not "" then error "REPLY_RECIPIENTS_NOT_APPROVED"
+        end if
         if sendNow then
+            set recipientCount to (count of to recipients of replyMessage) + (count of cc recipients of replyMessage) + (count of bcc recipients of replyMessage)
+            if recipientCount is 0 then error "NO_RECIPIENTS"
             set sentOk to send replyMessage
         else
-            -- Save the draft to Drafts and leave it open, or hidden when asked.
             try
                 save replyMessage
                 set draftSaved to true
@@ -375,8 +402,6 @@ on run argv
                     set visible of replyMessage to false
                 end try
             end if
-            -- Report what Mail shows, so a failed save or hide is not
-            -- described as a hidden draft.
             try
                 set draftVisible to visible of replyMessage
             end try

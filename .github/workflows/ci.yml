@@ -20,8 +20,6 @@ concurrency:
 
 jobs:
   bridge-sync:
-    # The EventKit Swift bridge is vendored into Apple-Calendar-MCP and
-    # AppleReminders-MCP; the copies must stay byte-identical.
     name: Bridge sync
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -36,8 +34,6 @@ jobs:
         run: bash scripts/check_bridge_sync.sh
 
   swift-typecheck:
-    # The Swift helpers are compiled on user machines at first run, so a
-    # type error would only surface after install. Catch it here instead.
     name: Swift typecheck
     runs-on: macos-15
     timeout-minutes: 10
@@ -75,7 +71,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -85,13 +81,10 @@ jobs:
       - name: Run ruff
         run: uv run --no-sync ruff check .
 
-      # Keeps the workflows that build and publish releases hardened: actions
-      # pinned to commits, no stored checkout token, no cache in the release.
       - name: Audit GitHub workflows
-        run: uvx zizmor==1.32.0 --no-progress --min-severity low .github/workflows
+        run: uvx zizmor==1.33.1 --no-progress --min-severity low .github/workflows
 
   typecheck:
-    # Config, version pin and test/bridge overrides live in the root pyproject.toml.
     name: ty
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -103,7 +96,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -131,7 +124,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -185,7 +178,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -218,7 +211,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -228,6 +221,9 @@ jobs:
       - name: Start Apple-Tools-MCP in conformance mode
         working-directory: Apple-Tools-MCP
         run: |
+          umask 077
+          openssl rand -hex 32 > "$RUNNER_TEMP/apple-tools-conformance.token"
+          APPLE_AGENT_MCP_HTTP_TOKEN="$(cat "$RUNNER_TEMP/apple-tools-conformance.token")" \
           APPLE_AGENT_MCP_TRANSPORT=streamable-http \
           APPLE_AGENT_MCP_PORT=8765 \
           APPLE_AGENT_MCP_CONFORMANCE_MODE=1 \
@@ -253,6 +249,8 @@ jobs:
 
       - name: Run official MCP conformance suite
         run: |
+          APPLE_MCP_CONFORMANCE_TOKEN="$(cat "$RUNNER_TEMP/apple-tools-conformance.token")" \
+          NODE_OPTIONS="--import=./scripts/conformance-auth.mjs" \
           npx -y @modelcontextprotocol/conformance@0.2.0-alpha.12 server \
             --url http://127.0.0.1:8765/mcp \
             --requirements 2026-07-28
@@ -264,6 +262,7 @@ jobs:
       - name: Stop Apple-Tools-MCP
         if: always()
         run: |
+          rm -f "$RUNNER_TEMP/apple-tools-conformance.token"
           if [ -f "$RUNNER_TEMP/apple-tools-conformance.pid" ]; then
             kill "$(cat "$RUNNER_TEMP/apple-tools-conformance.pid")" || true
           fi
@@ -280,7 +279,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -290,6 +289,9 @@ jobs:
       - name: Start Apple-Tools-MCP in legacy conformance mode
         working-directory: Apple-Tools-MCP
         run: |
+          umask 077
+          openssl rand -hex 32 > "$RUNNER_TEMP/apple-tools-conformance.token"
+          APPLE_AGENT_MCP_HTTP_TOKEN="$(cat "$RUNNER_TEMP/apple-tools-conformance.token")" \
           APPLE_AGENT_MCP_TRANSPORT=streamable-http \
           APPLE_AGENT_MCP_PORT=8765 \
           APPLE_AGENT_MCP_CONFORMANCE_MODE=legacy \
@@ -315,6 +317,8 @@ jobs:
 
       - name: Run legacy MCP conformance suite
         run: |
+          APPLE_MCP_CONFORMANCE_TOKEN="$(cat "$RUNNER_TEMP/apple-tools-conformance.token")" \
+          NODE_OPTIONS="--import=./scripts/conformance-auth.mjs" \
           npx -y @modelcontextprotocol/conformance@0.1.16 server \
             --url http://127.0.0.1:8765/mcp \
             --suite active \
@@ -327,6 +331,7 @@ jobs:
       - name: Stop Apple-Tools-MCP
         if: always()
         run: |
+          rm -f "$RUNNER_TEMP/apple-tools-conformance.token"
           if [ -f "$RUNNER_TEMP/apple-tools-conformance-legacy.pid" ]; then
             kill "$(cat "$RUNNER_TEMP/apple-tools-conformance-legacy.pid")" || true
           fi
@@ -343,7 +348,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
@@ -351,10 +356,48 @@ jobs:
         run: uv sync --all-packages --all-extras
 
       - name: Test release scripts
-        run: uv run --no-sync python -m unittest discover -s scripts/tests -p 'test_*.py'
+        # pytest, not unittest discover: test_http_exposure.py has parametrized tests.
+        run: uv run --no-sync python -m pytest scripts/tests -q
 
       - name: Validate release source metadata
         run: uv run --no-sync python scripts/check_release.py
+
+  release-build:
+    name: Build release distributions and bundles
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.6"
+          enable-cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Build sdists and wheels for all packages
+        run: uv build --all-packages --build-constraint scripts/release-build/requirements.txt --require-build-hashes
+
+      - name: Build .mcpb bundles
+        run: bash scripts/build_mcpb.sh
+
+      - name: Verify built assets and generate release metadata
+        run: python3 scripts/check_release.py --artifacts
+
+      - name: Verify isolated bundle launches
+        run: |
+          uv sync --all-packages --locked
+          uv run --no-sync python scripts/bundle_smoke.py
 
   inspector-smoke:
     name: Inspector Smoke
@@ -368,12 +411,12 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
 

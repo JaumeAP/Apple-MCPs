@@ -19,7 +19,6 @@ class Settings:
     port: int
     shortcuts_command: str
     command_timeout_seconds: int
-    scripts_root: Path
     allowed_roots: tuple[Path, ...]
 
 
@@ -45,10 +44,6 @@ def _default_roots() -> tuple[Path, ...]:
 
 
 def _parse_roots(*values: str | None) -> tuple[Path, ...]:
-    # Shortcuts writes output only inside these folders. With no Shortcuts
-    # setting it follows the Files server's allowed roots, then the same
-    # defaults, so the unified server keeps one set of allowed folders.
-    # A value with no folder in it, such as spaces or a lone comma, counts as unset.
     for value in values:
         roots = tuple(Path(raw.strip()).expanduser() for raw in (value or "").split(",") if raw.strip())
         if roots:
@@ -58,7 +53,6 @@ def _parse_roots(*values: str | None) -> tuple[Path, ...]:
 
 @lru_cache(maxsize=1)
 def load_settings() -> Settings:
-    root_dir = Path(__file__).resolve().parents[2]
     raw_safety_mode = os.environ.get("APPLE_SHORTCUTS_MCP_SAFETY_MODE", "safe_manage").strip().lower()
     if raw_safety_mode not in VALID_SAFETY_MODES:
         # Fail closed: a blank or unrecognized mode gets the most restrictive one.
@@ -66,7 +60,7 @@ def load_settings() -> Settings:
 
     return Settings(
         server_name="Apple Shortcuts MCP",
-        version="1.1.9",
+        version="1.1.11",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         log_level=os.environ.get("APPLE_SHORTCUTS_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         transport=os.environ.get("APPLE_SHORTCUTS_MCP_TRANSPORT", "stdio").strip() or "stdio",
@@ -74,6 +68,5 @@ def load_settings() -> Settings:
         port=_parse_int(os.environ.get("APPLE_SHORTCUTS_MCP_PORT"), 8000),
         shortcuts_command=os.environ.get("APPLE_SHORTCUTS_MCP_SHORTCUTS_COMMAND", "shortcuts").strip() or "shortcuts",
         command_timeout_seconds=_parse_int(os.environ.get("APPLE_SHORTCUTS_MCP_COMMAND_TIMEOUT_SECONDS"), 300),
-        scripts_root=root_dir,
         allowed_roots=_parse_roots(os.environ.get("APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS"), os.environ.get("APPLE_FILES_MCP_ALLOWED_ROOTS")),
     )

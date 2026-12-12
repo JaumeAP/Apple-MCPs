@@ -1,25 +1,31 @@
 import contextlib
 import json
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal
 
 from mcp.server.elicitation import AcceptedElicitation, ElicitationResult
 from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.types import Annotations, InputRequiredResult, PromptMessage, ToolAnnotations
-from mcp_types.version import is_version_at_least
 from pydantic import BaseModel, Field, WithJsonSchema
 
-from apple_calendar_mcp.alarm_validation import coerce_alarm_minutes, validate_alarms
-from apple_calendar_mcp.calendar_bridge import CALENDAR_HELPER_BUNDLE, CalendarBridge, CalendarBridgeError, match_calendar
+from apple_calendar_mcp.alarm_validation import validate_alarms
+from apple_calendar_mcp.calendar_bridge import (
+    CALENDAR_HELPER_BUNDLE,
+    MAX_LIST_EVENTS_LIMIT,
+    MAX_LIST_WINDOW_DAYS,
+    CalendarBridge,
+    CalendarBridgeError,
+    match_calendar,
+)
 from apple_calendar_mcp.config import load_settings
 from apple_calendar_mcp.models import CalendarInfo, CalendarListResponse, DeleteEventResponse, ErrorResponse, EventListResponse, EventResponse, EventSummary, HealthResponse, ToolError
 from apple_calendar_mcp.permissions import SAFETY_ENV_VAR, SafetyError, ensure_action_allowed
 from apple_calendar_mcp.utils import parse_iso_datetime
 from apple_mcp_common.discovery import install_search_first_discovery
 from apple_mcp_common.privacy import helper_permission_guide
-from apple_mcp_common.runtime import notify_resources_changed, require_loopback_host, swift_trim
+from apple_mcp_common.runtime import client_answers_forms, notify_resources_changed, require_loopback_host, swift_trim
 from apple_mcp_common.safety import safety_mode_warning, untrusted_content_note
 from apple_mcp_common.server import AppleMCPServer
 
@@ -76,7 +82,6 @@ class RecurringScopeChoice(BaseModel):
     ]
 
 
-# Default for direct calls, where no resolver runs: nothing was asked.
 _NOT_ASKED: ElicitationResult[RecurringScopeChoice] = AcceptedElicitation[Any].model_construct(data=None)
 _PROMPT_NAME_DESCRIPTION = "Prompt name from calendar_list_prompts."
 _PROMPT_ARGUMENTS_DESCRIPTION = "Prompt arguments as a JSON object string; omit when the prompt takes none."
@@ -89,7 +94,7 @@ SERVER_INSTRUCTIONS = (
     + untrusted_content_note("Event titles, notes and invitations")
 )
 
-mcp = AppleMCPServer("Apple Calendar", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
+mcp = AppleMCPServer("Apple Calendar", env_prefix="APPLE_CALENDAR_MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
 
 
 def _bridge() -> CalendarBridge:
@@ -105,7 +110,7 @@ def _resource_json(value: object) -> str:
     return json.dumps(value, indent=2, sort_keys=True, default=str)
 
 
-def _coerce_int_arg(name: str, value: int | str, *, minimum: int | None = None) -> int:
+def _coerce_int_arg(name: str, value: int | str, *, minimum: int | None = None, maximum: int | None = None) -> int:
     try:
         normalized = int(str(value).strip()) if isinstance(value, str) else int(value)
     except (TypeError, ValueError) as exc:
@@ -113,6 +118,8 @@ def _coerce_int_arg(name: str, value: int | str, *, minimum: int | None = None) 
     if minimum is not None and normalized < minimum:
         comparator = "greater than zero" if minimum == 1 else f"at least {minimum}"
         raise ValueError(f"{name} must be {comparator}")
+    if maximum is not None and normalized > maximum:
+        raise ValueError(f"{name} must be at most {maximum}")
     return normalized
 
 
@@ -135,16 +142,14 @@ def _capabilities() -> tuple[list[str], bool, bool]:
     )
 
 
-def _validate_time_window(start_iso: str, end_iso: str) -> tuple[str, str]:
+def _validate_time_window(start_iso: str, end_iso: str, *, max_span: timedelta | None = None) -> tuple[str, str]:
     start = parse_iso_datetime(start_iso)
     end = parse_iso_datetime(end_iso)
     if end <= start:
         raise ValueError("end_iso must be later than start_iso")
+    if max_span is not None and (end - start) > max_span:
+        raise ValueError(f"Time window must not exceed {max_span.days} days")
     return start.isoformat(timespec="seconds"), end.isoformat(timespec="seconds")
-
-
-def _coerce_alarm_minutes(value: object) -> float:
-    return coerce_alarm_minutes(value)
 
 
 def _validate_alarms(alarms: object) -> list[dict[str, object]] | None:
@@ -157,21 +162,9 @@ def _calendar_name_from_id(calendar_id: str | None) -> str | None:
     try:
         return match_calendar(_bridge().list_calendars(), calendar_id).name
     except CalendarBridgeError as exc:
-        # Unknown targets stay unresolved so allowlists fail closed; an
-        # ambiguous name is reported so the caller can pick a calendar_id.
         if exc.error_code == "CALENDAR_NOT_FOUND":
             return None
         raise
-
-
-def _client_answers_forms(ctx: Context) -> bool:
-    capabilities = ctx.client_capabilities
-    elicitation = capabilities.elicitation if capabilities is not None else None
-    if elicitation is None or (elicitation.form is None and elicitation.url is not None):
-        return False
-    # Before 2026-07-28 the question is a server-to-client request mid-call.
-    version = ctx.protocol_version
-    return (version is not None and is_version_at_least(version, "2026-07-28")) or ctx.session.can_send_request
 
 
 def _scope_question(
@@ -184,7 +177,7 @@ def _scope_question(
     Returns None when there is nothing to ask or no way to ask; the helper then
     rejects an unscoped write to a repeating event with RECURRING_EVENT_SCOPE_REQUIRED.
     """
-    if scope is not None or not _client_answers_forms(ctx):
+    if scope is not None or not client_answers_forms(ctx):
         return None
     try:
         event = _bridge().get_event(event_id)
@@ -259,16 +252,12 @@ def _list_visible_events(start_iso: str, end_iso: str, calendar_id: str | None =
                 "The requested calendar could not be resolved within the allowed calendar list.",
                 "Choose a calendar_id returned by calendar_list_calendars.",
             )
-    # Scope native and automation reads before pagination: excluded events must
-    # neither leak to clients nor consume the caller's result limit.
     events = [
         event
         for calendar in calendars
         for event in bridge.list_events(start_iso, end_iso, calendar_id=calendar.calendar_id, limit=limit)
         if event.calendar_name in allowed
     ]
-    # A scoped backend response is checked again in case a calendar was renamed
-    # or an event moved during the read. Preserve chronological global limits.
     return sorted(events, key=lambda event: parse_iso_datetime(event.start))[:limit]
 
 
@@ -294,8 +283,6 @@ def calendar_calendars_resource() -> str:
     annotations=Annotations(audience=["assistant"], priority=0.8),
 )
 def calendar_events_today_resource() -> str:
-    from datetime import datetime, timedelta
-
     now = datetime.now().astimezone()
     start = now.replace(hour=0, minute=0, second=0, microsecond=0)
     end = start + timedelta(days=1)
@@ -423,11 +410,11 @@ def calendar_list_events(
     limit: Annotated[int | str, Field(description=_LIMIT_DESCRIPTION)] = 100,
 ) -> EventListResponse | ErrorResponse:
     try:
-        limit_value = _coerce_int_arg("limit", limit, minimum=1)
+        limit_value = _coerce_int_arg("limit", limit, minimum=1, maximum=MAX_LIST_EVENTS_LIMIT)
         # An empty calendar_id means "every calendar", like an omitted one.
         calendar_id = _clean_id(calendar_id)
         ensure_action_allowed("calendar_list_events", _calendar_name_from_id(calendar_id))
-        start_value, end_value = _validate_time_window(start_iso, end_iso)
+        start_value, end_value = _validate_time_window(start_iso, end_iso, max_span=timedelta(days=MAX_LIST_WINDOW_DAYS))
         events = _list_visible_events(start_value, end_value, calendar_id=calendar_id, limit=limit_value)
         return EventListResponse(events=events, count=len(events))
     except SafetyError as exc:
@@ -435,7 +422,11 @@ def calendar_list_events(
     except CalendarBridgeError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
     except ValueError as exc:
-        return _error_response("INVALID_INPUT", str(exc), "Provide valid ISO datetimes and a positive limit.")
+        return _error_response(
+            "INVALID_INPUT",
+            str(exc),
+            f"Provide valid ISO datetimes within {MAX_LIST_WINDOW_DAYS} days and a limit between 1 and {MAX_LIST_EVENTS_LIMIT}.",
+        )
 
 
 @mcp.tool(
@@ -540,9 +531,6 @@ def calendar_update_event(
         # An empty calendar_id means "do not move".
         calendar_id = _clean_id(calendar_id)
         if calendar_id is not None:
-            # A move is a write to the destination as much as to the source, so the
-            # destination is checked too -- otherwise an allowlisted calendar's events
-            # could be relocated out of it past the allowlist.
             ensure_action_allowed("calendar_update_event", _calendar_name_from_id(calendar_id))
         alarms_value = _validate_alarms(alarms)
         event = _bridge().update_event(

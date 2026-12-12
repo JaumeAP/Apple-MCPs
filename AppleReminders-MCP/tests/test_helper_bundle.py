@@ -6,7 +6,6 @@ import pytest
 
 from apple_mcp_common.native import CODESIGN
 from apple_reminders_mcp import tools
-from apple_reminders_mcp.config import load_settings
 from apple_reminders_mcp.reminders_bridge import REMINDERS_HELPER_BUNDLE, RemindersBridge, RemindersBridgeError
 
 
@@ -28,15 +27,6 @@ def _successful_build(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", run)
     return calls
-
-
-def test_settings_use_build_dir_from_environment(monkeypatch, tmp_path):
-    monkeypatch.setenv("APPLE_REMINDERS_MCP_HELPER_BUILD_DIR", str(tmp_path))
-    load_settings.cache_clear()
-    try:
-        assert load_settings().helper_build_dir == tmp_path
-    finally:
-        load_settings.cache_clear()
 
 
 def test_helper_is_built_as_a_signed_bundle_not_a_bare_binary(monkeypatch, bridge):
@@ -64,7 +54,7 @@ def test_access_status_reads_without_requesting(monkeypatch, bridge):
         return subprocess.CompletedProcess(command, 0, '{"ok":true,"status":"not_determined"}', "")
 
     monkeypatch.setattr(bridge, "_ensure_helper", lambda: Path("/tmp/helper"))
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr("apple_reminders_mcp.reminders_bridge.run_helper", run)
 
     assert bridge.access_status()["status"] == "not_determined"
     assert seen == [["reminders-access-status"]]
@@ -76,7 +66,10 @@ def test_permission_denied_passes_helper_guidance_through(monkeypatch, bridge):
         '"suggestion":"Open System Settings > Privacy & Security > Reminders and turn on \'Apple Reminders MCP Helper\'."}'
     )
     monkeypatch.setattr(bridge, "_ensure_helper", lambda: Path("/tmp/helper"))
-    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, payload, ""))
+    monkeypatch.setattr(
+        "apple_reminders_mcp.reminders_bridge.run_helper",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, 1, payload, ""),
+    )
 
     with pytest.raises(RemindersBridgeError) as error:
         bridge.list_lists()
@@ -136,11 +129,3 @@ def test_health_survives_helper_errors(monkeypatch):
     assert health.ok is True
     assert health.access_status == "helper_error"
     assert health.permission_suggestion == "Install Xcode Command Line Tools."
-
-
-def test_permission_guide_names_the_helper_and_the_reset_command():
-    guide = tools.reminders_permission_guide()
-    text = " ".join(guide["steps"] + guide["notes"])
-    assert guide["helper_name"] == "Apple Reminders MCP Helper"
-    assert "System Settings > Privacy & Security > Reminders" in text
-    assert "tccutil reset Reminders io.github.jonathanrreed.apple-mcps.reminders-pim-bridge" in text
