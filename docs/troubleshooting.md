@@ -228,7 +228,7 @@ In a checkout, run
 | `NOTE_CREATE_STATUS_UNKNOWN` | Create timed out and could not be verified | Check the target folder for the title before creating again |
 | `SEND_STATUS_UNKNOWN` | A Mail send, reply or forward timed out; it may have gone out | Check the account's Sent mailbox before sending again |
 | `NO_RECIPIENTS` | A Mail send, reply or forward had no To, Cc or Bcc address. Nothing was sent | Add a recipient and try again |
-| `SEND_NOT_CONFIRMED` | Mail returned false for a send, reply or forward. It may still have gone out | Check the Sent and Outbox mailboxes before sending again |
+| `SEND_NOT_CONFIRMED` | Upstream only. In this fork, when Mail returns false for a send, reply or forward, no error is raised: the result has `sent: false` and is not a draft. It may still have gone out | Check the Sent and Outbox mailboxes before sending again |
 | `DRAFT_SOURCE_UNSUPPORTED` | A hidden Mail reply or forward draft was asked for on a message that is itself in Drafts. That reply has hung Mail, and the forward is refused as a precaution. Nothing was sent to Mail | Reply to the received message, or write a new draft with `mail_compose_draft`. See "Replying to a message in Drafts with drafts hidden" above |
 | `SEND_STATUS_UNKNOWN` (Messages) | Messages hasn't confirmed an attachment within 20 seconds; it may still go out | Check the conversation before sending again |
 | `STAGING_FAILED` | Messages could not stage the verified file privately under `~/Library/Messages/Attachments/apple-mcp`; nothing was sent | Follow the `suggestion` (grant Full Disk Access, verify `~/Library/Messages/Attachments` is writable and not a symlink, check disk space), then retry |

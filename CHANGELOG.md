@@ -119,7 +119,7 @@ Most setups keep working unchanged. No default and no safety mode changed. Some 
 
 ### Documentation
 - `SECURITY.md` has a section on signatures and how this project stands against quantum attacks, and its stale lines were fixed.
-- Troubleshooting lists `NO_RECIPIENTS`, `SEND_NOT_CONFIRMED`, `OPEN_REQUIRES_FULL_ACCESS` and `PATH_ALREADY_EXISTS`, says `HELPER_TIMEOUT` now covers Calendar and Reminders, and says why archive can't be undone.
+- Troubleshooting lists `NO_RECIPIENTS`, `SEND_NOT_CONFIRMED` (upstream only; this fork returns `sent: false` instead), `OPEN_REQUIRES_FULL_ACCESS` and `PATH_ALREADY_EXISTS`, says `HELPER_TIMEOUT` now covers Calendar and Reminders, and says why archive can't be undone.
 - `docs/launch/compatibility.md`, `docs/launch/failure-modes.md` and `docs/launch/golden-workflows.md` were removed. The contributor guide was shortened to the commands CI runs and its rules, and five design specs for shipped work were deleted.
 
 ## [1.1.10] - 2026-12-03
