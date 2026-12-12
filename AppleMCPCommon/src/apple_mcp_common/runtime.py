@@ -3,8 +3,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from mcp.server.mcpserver import Context
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp_types.version import MODERN_PROTOCOL_VERSIONS
+from mcp_types.version import MODERN_PROTOCOL_VERSIONS, is_version_at_least
 
 # Exactly Foundation's CharacterSet.whitespacesAndNewlines (enumerated with
 # swiftc on macOS 26). It differs from str.strip(): it trims U+200B and keeps
@@ -78,6 +79,15 @@ def loopback_transport_security(host: str) -> TransportSecuritySettings:
         allowed_hosts=[entry for name in names for entry in (name, f"{name}:*")],
         allowed_origins=[entry for name in names for entry in (f"http://{name}", f"http://{name}:*")],
     )
+
+
+def client_answers_forms(ctx: Context) -> bool:
+    capabilities = ctx.client_capabilities
+    elicitation = capabilities.elicitation if capabilities is not None else None
+    if elicitation is None or (elicitation.form is None and elicitation.url is not None):
+        return False
+    version = ctx.protocol_version
+    return (version is not None and is_version_at_least(version, "2026-07-28")) or ctx.session.can_send_request
 
 
 def _uses_modern_subscriptions(ctx: Any) -> bool:

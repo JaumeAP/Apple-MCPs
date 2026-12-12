@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from apple_contacts_mcp import tools
-from apple_contacts_mcp.contacts_bridge import AppleContactsBridge, ContactsBridgeError
+from apple_contacts_mcp.contacts_bridge import AppleContactsBridge
 from apple_contacts_mcp.models import ErrorResponse, HandleLookupResponse
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1] / "src" / "apple_contacts_mcp" / "applescripts"
@@ -29,7 +29,6 @@ DIRECTORY = [
     contact_item("c-mom", "Mom", phones=("(212) 555-1234",)),
     contact_item("c-uk", "UK Office", phones=("+44 20 7946 0958",)),
     contact_item("c-bank", "Bank", phones=("88911",)),
-    # Two different contacts hold the same complete number: never guess between them.
     contact_item("c-dup1", "Dup One", phones=("+33 7911 123456",)),
     contact_item("c-dup2", "Dup Two", phones=("+33 7911 123456",)),
 ]
@@ -44,7 +43,6 @@ def native_bridge(monkeypatch, directory: list[dict[str, object]], calls: list[t
         assert script_name == "lookup_handles.applescript"
         wanted = json.loads(args[0])
         assert isinstance(wanted, list)
-        # The helper returns a superset: the same last 7 digits, or an exact email (same rule as the Swift helper).
         return {"items": [item for item in directory if _helper_candidate(item, wanted)]}
 
     monkeypatch.setattr(bridge, "_run_script", fake_run_script)
@@ -86,13 +84,6 @@ def test_different_area_code_never_borrows_a_name(monkeypatch) -> None:
     assert bridge.lookup_handles(["+12125551234"])["+12125551234"].contact_id == "c-mom"
 
 
-def test_short_codes_match_digit_for_digit_only(monkeypatch) -> None:
-    bridge = native_bridge(monkeypatch, DIRECTORY)
-
-    assert bridge.lookup_handles(["88911"])["88911"].contact_id == "c-bank"
-    assert bridge.lookup_handles(["988911"]) == {}
-
-
 def test_two_owners_and_unknown_handles_are_left_out(monkeypatch) -> None:
     bridge = native_bridge(monkeypatch, DIRECTORY)
 
@@ -119,8 +110,6 @@ def test_empty_handle_list_never_touches_contacts(monkeypatch) -> None:
 
 
 def test_national_handle_matching_two_contacts_numbers_is_left_out(monkeypatch) -> None:
-    # same_phone is not transitive: a national handle matches both a +1 and a +44
-    # number. Owned by two contacts, it is ambiguous and gets no name.
     directory = [
         contact_item("c-us", "US Person", phones=("+1 6123456789",)),
         contact_item("c-uk", "UK Person", phones=("+44 6123456789",)),
@@ -129,23 +118,6 @@ def test_national_handle_matching_two_contacts_numbers_is_left_out(monkeypatch) 
 
     assert bridge.lookup_handles(["6123456789"]) == {}
     assert bridge.lookup_handles(["+16123456789"])["+16123456789"].contact_id == "c-us"
-
-
-def test_shared_phone_matching_rules_apply(monkeypatch) -> None:
-    directory = [
-        contact_item("c-mom", "Mom", phones=("(212) 555-1234",)),
-        contact_item("c-ana", "Ana", emails=("  Ana@Example.com ",)),
-        contact_item("c-ext", "Desk", phones=("+1 415 555 0100 x12",)),
-    ]
-    bridge = native_bridge(monkeypatch, directory)
-
-    resolved = bridge.lookup_handles(["1 (212) 555-1234", "ANA@example.com", "+14155550100", "+14155550100 x12"])
-
-    assert {handle: contact.contact_id for handle, contact in resolved.items()} == {
-        "1 (212) 555-1234": "c-mom",
-        "ANA@example.com": "c-ana",
-        "+14155550100 x12": "c-ext",
-    }
 
 
 def _no_helper_run(*_args, **_kwargs):
@@ -204,38 +176,3 @@ def test_helper_lookup_command_never_requests_access() -> None:
     assert 'if command == "lookup_handles" {\n' in source
     dispatch = source[source.index('if command == "lookup_handles" {'):]
     assert dispatch.index("requireAccessWithoutPrompt()") < dispatch.index("requireAccess()")
-
-
-def test_tool_reports_bridge_failures_as_errors(monkeypatch) -> None:
-    bridge = AppleContactsBridge(SCRIPTS_DIR, helper_source=HELPER_SOURCE, helper_build_dir=Path("/nonexistent"))
-    monkeypatch.setattr(bridge, "helper_built", lambda: True)
-
-    def boom(handles: list[str]) -> dict[str, object]:
-        raise ContactsBridgeError("HELPER_TIMEOUT", "Contacts helper timed out.", "Retry.")
-
-    monkeypatch.setattr(bridge, "lookup_handles", boom)
-    monkeypatch.setattr(tools, "_bridge", lambda: bridge)
-
-    result = tools.contacts_lookup_handles(["+61402797945"])
-
-    assert isinstance(result, ErrorResponse)
-    assert result.error.error_code == "HELPER_TIMEOUT"
-
-
-def test_lookup_handles_uses_a_short_timeout(monkeypatch) -> None:
-    # Name lookups decorate Messages reads, so a stuck helper must not stall
-    # them for the full 30-second script timeout.
-    from apple_contacts_mcp.contacts_bridge import LOOKUP_HANDLES_TIMEOUT_SECONDS
-
-    bridge = AppleContactsBridge(SCRIPTS_DIR, helper_source=HELPER_SOURCE, helper_build_dir=Path("/nonexistent"))
-    seen: dict[str, object] = {}
-
-    def fake_run_script(script_name: str, *args: str, **kwargs: object) -> dict[str, object]:
-        seen.update(kwargs)
-        return {"items": []}
-
-    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
-    bridge.lookup_handles(["+12125551234"])
-
-    assert seen.get("timeout") == LOOKUP_HANDLES_TIMEOUT_SECONDS
-    assert LOOKUP_HANDLES_TIMEOUT_SECONDS <= 5

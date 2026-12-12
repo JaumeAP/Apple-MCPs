@@ -8,11 +8,17 @@ from mcp.server.mcpserver import Context
 from mcp.types import Annotations, InputRequiredResult, PromptMessage, ToolAnnotations
 from pydantic import Field
 
+from apple_mcp_common.confirmation import (
+    ConfirmationError,
+    confirmation_required,
+    require_approval,
+    send_question,
+)
 from apple_mcp_common.discovery import install_search_first_discovery
 from apple_mcp_common.runtime import notify_resources_changed, require_loopback_host
 from apple_mcp_common.safety import safety_mode_warning, untrusted_content_note
 from apple_mcp_common.server import AppleMCPServer
-from apple_messages_mcp.config import load_settings
+from apple_messages_mcp.config import CONFIRMATION_ENV_VAR, load_settings
 from apple_messages_mcp.messages_automation_bridge import (
     MessagesAutomationBridge,
     MessagesAutomationBridgeError,
@@ -35,11 +41,10 @@ from apple_messages_mcp.permissions import SAFETY_ENV_VAR, SafetyError, ensure_a
 
 SERVER_INSTRUCTIONS = (
     "Use this server for Apple Messages on macOS. "
-    "Search here when the user wants to inspect message history, summarize conversations, search what someone said, or send and reply through Messages. "
-    "History features require Full Disk Access, while send features require Messages automation permission. "
-    "Sending a file works most reliably with Full Disk Access too."
-    + " "
     + untrusted_content_note("Message text and attachment names")
+    + " Search here when the user wants to inspect message history, summarize conversations, search what someone said, or send and reply through Messages. "
+    "History features require Full Disk Access, while send features require Messages automation permission. "
+    "Sending a file requires APPLE_MESSAGES_MCP_ALLOWED_ROOTS and private staging under ~/Library/Messages/Attachments, which needs Full Disk Access."
 )
 
 _CHAT_ID = "Conversation id: the chat_id returned by messages_list_conversations or messages_search_messages. Pass it unchanged."
@@ -56,7 +61,7 @@ _SERVICE_NAME = (
 )
 _ISO_BOUND = "ISO 8601 datetime, e.g. 2026-04-07T18:00:00-05:00; without an offset it is read as local time."
 
-mcp = AppleMCPServer("Apple Messages MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
+mcp = AppleMCPServer("Apple Messages MCP", env_prefix="APPLE_MESSAGES_MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
 
 
 _AUTOMATION_STATUS_BY_ERROR_CODE: dict[str, Literal["not_probed", "unknown", "denied"]] = {
@@ -77,15 +82,6 @@ def _automation_bridge() -> MessagesAutomationBridge:
 
 def _error_response(error_code: str, message: str, suggestion: str | None = None) -> ErrorResponse:
     return ErrorResponse(error=ToolError(error_code=error_code, message=message, suggestion=suggestion))
-
-
-def _capabilities() -> MessagesCapabilities:
-    history_access, _history_error, automation_access, _automation_error = _access_diagnostics()
-    return MessagesCapabilities(
-        can_read_history=history_access,
-        can_send_messages=automation_access,
-        can_reply_in_existing_chat=history_access and automation_access,
-    )
 
 
 def _access_diagnostics() -> tuple[bool, MessagesDBBridgeError | None, bool, MessagesAutomationBridgeError | None]:
@@ -223,11 +219,11 @@ def messages_permission_guide() -> dict[str, object]:
         "steps": [
             "Call a Messages send tool to trigger the Automation prompt for Messages.app.",
             "Approve Automation access when macOS prompts.",
-            "Grant Full Disk Access manually in System Settings > Privacy & Security > Full Disk Access for Messages history access and reliable file sending.",
+            "Grant Full Disk Access manually in System Settings > Privacy & Security > Full Disk Access for Messages history access and private attachment staging.",
         ],
         "notes": [
             "Messages send access and history access are separate permissions.",
-            "Without Full Disk Access a file can't be copied where Messages can read it, so messages_send_attachment sends it directly, which can fail with ATTACHMENT_NOT_DELIVERED.",
+            "Attachments are disabled until APPLE_MESSAGES_MCP_ALLOWED_ROOTS is configured, and without Full Disk Access messages_send_attachment fails with STAGING_FAILED instead of sending directly.",
             "Full Disk Access cannot be requested programmatically.",
         ],
     }
@@ -398,8 +394,13 @@ def messages_send_message(
 ) -> SendResponse | ErrorResponse:
     try:
         ensure_action_allowed("messages_send_message")
+        if confirmation_required(CONFIRMATION_ENV_VAR, load_settings().confirm_sends):
+            question = send_question("Send this message?", [recipient], body=text)
+            require_approval(question, "messages_send_message", recipient=recipient, text=text, service=service_name)
         result = _automation_bridge().send_message(recipient=recipient, text=text, service_name=service_name)
         return SendResponse(**result)
+    except ConfirmationError as exc:
+        return _error_response(exc.code, str(exc), exc.suggestion)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
     except MessagesAutomationBridgeError as exc:
@@ -431,16 +432,23 @@ def messages_reply_in_conversation(
 ) -> SendResponse | ErrorResponse:
     try:
         ensure_action_allowed("messages_reply_in_conversation")
+        confirm = confirmation_required(CONFIRMATION_ENV_VAR, load_settings().confirm_sends)
         participants = _db_bridge().participant_addresses_for_chat(chat_id)
         if len(participants) == 1:
+            services = _thread_service_preference(_db_bridge().latest_service_for_chat(chat_id))
+            if confirm:
+                question = send_question("Reply to this Messages conversation?", participants, body=text)
+                require_approval(question, "messages_reply_in_conversation", chat_id=chat_id, to=participants,
+                                 text=text, service=service_name, services=services)
             result = _automation_bridge().send_message(
-                recipient=participants[0],
-                text=text,
-                service_name=service_name,
-                services=_thread_service_preference(_db_bridge().latest_service_for_chat(chat_id)),
+                recipient=participants[0], text=text, service_name=service_name, services=services,
             )
         elif len(participants) > 1:
             _ensure_group_service_matches(chat_id, service_name)
+            if confirm:
+                question = send_question("Reply to this Messages group?", participants, body=text)
+                require_approval(question, "messages_reply_in_conversation", chat_id=chat_id, to=participants,
+                                 text=text, service=service_name)
             result = _automation_bridge().send_to_group(chat_id=chat_id, text=text)
         else:
             return _error_response(
@@ -448,11 +456,11 @@ def messages_reply_in_conversation(
                 "Could not determine participants for this conversation.",
                 "Use messages_send_message with an explicit recipient.",
             )
-        # One-to-one sends address the participant, so echo the conversation
-        # the caller replied in.
         response = SendResponse(**result)
         response.chat_id = response.chat_id or chat_id
         return response
+    except ConfirmationError as exc:
+        return _error_response(exc.code, str(exc), exc.suggestion)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
     except MessagesDBBridgeError as exc:
@@ -463,20 +471,30 @@ def messages_reply_in_conversation(
 
 @mcp.tool(
     title="Send Attachment",
-    description="Send a file attachment via Apple Messages to a recipient. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again.",
+    description="Send a file attachment via Apple Messages to a recipient. Attachments are disabled until APPLE_MESSAGES_MCP_ALLOWED_ROOTS is configured, and verified regular files are staged privately before Messages sends them. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: STAGING_FAILED means private staging failed before sending, ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again.",
     annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=True),
     structured_output=True,
 )
 def messages_send_attachment(
     recipient: Annotated[str, Field(description=_RECIPIENT)],
-    file_path: Annotated[str, Field(description="Absolute path of the local file to send. It must be inside the allowed folders.")],
+    file_path: Annotated[str, Field(description="Absolute path of the regular local file to send. Must be inside a folder configured in APPLE_MESSAGES_MCP_ALLOWED_ROOTS; attachments are disabled when unset.")],
     text: Annotated[str | None, Field(description="Optional message text sent after the file.")] = None,
     service_name: Annotated[str | None, Field(description=_SERVICE_NAME)] = None,
 ) -> SendResponse | ErrorResponse:
     try:
         ensure_action_allowed("messages_send_attachment")
-        result = _automation_bridge().send_attachment(recipient=recipient, file_path=file_path, text=text, service_name=service_name)
+        confirm = confirmation_required(CONFIRMATION_ENV_VAR, load_settings().confirm_sends)
+        bridge = _automation_bridge()
+        if confirm:
+            attachment = bridge.resolve_attachment(file_path)
+            file_path = str(attachment)
+            question = send_question("Send this Messages attachment?", [recipient], body=text, attachments=[attachment.name])
+            require_approval(question, "messages_send_attachment", recipient=recipient, file_path=file_path,
+                             text=text, service=service_name)
+        result = bridge.send_attachment(recipient=recipient, file_path=file_path, text=text, service_name=service_name)
         return SendResponse(**result)
+    except ConfirmationError as exc:
+        return _error_response(exc.code, str(exc), exc.suggestion)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
     except MessagesAutomationBridgeError as exc:
@@ -508,7 +526,7 @@ def _thread_service_preference(latest_service: str | None) -> list[str] | None:
         return ["RCS", "SMS"]  # RCS threads can fall back to SMS, as the iPhone does
     if latest == "sms":
         return ["SMS"]
-    return None  # iMessage or unknown: keep the default
+    return None
 
 
 def _serialize_prompt_messages(messages: list[PromptMessage]) -> list[dict[str, object]]:

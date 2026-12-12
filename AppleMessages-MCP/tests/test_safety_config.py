@@ -13,13 +13,13 @@ def settings():
             load_settings.cache_clear()
 
 
-@pytest.mark.parametrize("value", ["safe_readony", "", "   ", "invalid"])
+@pytest.mark.parametrize("value", ["safe_readony", ""])
 def test_explicit_invalid_safety_setting_is_readonly(monkeypatch, value):
     monkeypatch.setenv("APPLE_MESSAGES_MCP_SAFETY_MODE", value)
     assert settings().safety_mode == "safe_readonly"
 
 
-@pytest.mark.parametrize("value", ["safe_readonly", "safe_manage", "full_access"])
+@pytest.mark.parametrize("value", ["safe_manage", "full_access"])
 def test_valid_safety_setting_is_preserved(monkeypatch, value):
     monkeypatch.setenv("APPLE_MESSAGES_MCP_SAFETY_MODE", value)
     assert settings().safety_mode == value

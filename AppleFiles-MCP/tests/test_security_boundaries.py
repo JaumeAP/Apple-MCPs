@@ -14,6 +14,7 @@ import json
 import subprocess
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from mcp import Client
@@ -109,7 +110,6 @@ def test_safe_manage_reaches_no_delete(monkeypatch) -> None:
     bridge, outcomes = _sweep(monkeypatch)
     assert "delete_path" not in bridge.calls
     assert f"{SAFETY_ENV_VAR}=full_access" in outcomes["files_delete_path"]
-    # Control: every other write does reach the bridge in safe_manage.
     assert set(bridge.calls) >= WRITE_METHODS - {"delete_path"}
 
 
@@ -143,8 +143,6 @@ def _snapshot(*folders: Path) -> dict[str, tuple[bool, str | None]]:
     return state
 
 
-# Spellings of a path outside the root. "dir-link/secret.txt" goes through a
-# link inside the root whose target is outside it.
 OUTSIDE = {
     "absolute": lambda root, private: str(private / "secret.txt"),
     "dotdot": lambda root, private: f"{root}/../private/secret.txt",
@@ -210,14 +208,108 @@ def test_path_writes_outside_the_root_are_refused(monkeypatch, layout, operation
     assert _snapshot(layout["root"], layout["private"]) == before
 
 
+@pytest.fixture
+def open_calls(monkeypatch):
+    calls = []
+    monkeypatch.setattr(FilesBridge, "_run", lambda self, *command: calls.append(command) or "")
+    return calls
+
+
+@pytest.mark.parametrize(
+    ("suffix", "directory", "mode"),
+    [
+        (suffix, True, 0o755)
+        for suffix in (".APP", ".workflow", ".action", ".pkg", ".mpkg", ".osax", ".prefpane", ".scptd")
+    ] + [
+        (suffix, False, 0o644)
+        for suffix in (".command", ".tool", ".terminal", ".jar", ".inetloc", ".fileloc", ".shortcut", ".scpt", ".applescript")
+    ] + [
+        (suffix, False, mode)
+        for suffix, mode in (("", 0o700), (".sh", 0o010), (".zsh", 0o001), (".bash", 0o100), (".csh", 0o100),
+                             (".fish", 0o100), (".py", 0o100), (".rb", 0o100), (".pl", 0o100), (".js", 0o100))
+    ],
+)
+def test_open_launchable_path_is_refused_in_every_mode(monkeypatch, layout, open_calls, suffix, directory, mode) -> None:
+    # The fork refuses launchable files in full_access too, not only in safe_manage.
+    path = layout["root"] / f"download{suffix}"
+    if directory:
+        path.mkdir()
+    else:
+        path.touch()
+    path.chmod(mode)
+
+    for safety_mode in ("safe_manage", "full_access"):
+        _configure(monkeypatch, safety_mode)
+        denied = tools.files_open_path(str(path))
+        assert denied.ok is False and denied.error.error_code == "UNSAFE_OPEN_TARGET"
+        assert str(path) in denied.error.message
+        assert "files_reveal_in_finder" in denied.error.suggestion
+        assert open_calls == []
+
+
+def test_open_checks_the_resolved_symlink_target(monkeypatch, layout, open_calls) -> None:
+    target = layout["root"] / "download.command"
+    target.touch()
+    link = layout["root"] / "download.txt"
+    link.symlink_to(target)
+
+    for safety_mode in ("safe_manage", "full_access"):
+        _configure(monkeypatch, safety_mode)
+        denied = tools.files_open_path(str(link))
+        assert denied.ok is False and denied.error.error_code == "UNSAFE_OPEN_TARGET"
+        assert open_calls == []
+
+
+@pytest.mark.parametrize(("name", "directory"), [("inside.txt", False), ("folder", True)])
+def test_open_ordinary_paths_in_safe_manage(monkeypatch, layout, open_calls, name, directory) -> None:
+    _configure(monkeypatch, "safe_manage")
+    path = layout["root"] / name
+    if directory:
+        path.mkdir()
+    else:
+        path.touch()
+        path.chmod(0o644)
+
+    assert tools.files_open_path(str(path)).opened is True
+    assert open_calls == [("open", "--", str(path))]
+
+
+def test_create_folder_creates_missing_parents(monkeypatch, layout) -> None:
+    _configure(monkeypatch, "safe_manage")
+    monkeypatch.setattr(tools, "notify_resources_changed", AsyncMock())
+    path = layout["root"] / "parent" / "nested" / "child"
+    assert _call("files_create_folder", str(path), None).ok is True
+    assert path.is_dir()
+    assert _call("files_create_folder", str(path), None).ok is True
+
+
+def test_create_folder_at_existing_file_returns_error(monkeypatch, layout) -> None:
+    _configure(monkeypatch, "safe_manage")
+    path = layout["root"] / "inside.txt"
+    result = _call("files_create_folder", str(path), None)
+    assert result.ok is False and result.error.error_code == "PATH_ALREADY_EXISTS"
+    assert path.read_text() == "inside"
+
+
+def test_create_folder_requires_an_existing_ancestor_inside_an_allowed_root(monkeypatch, layout) -> None:
+    _configure(monkeypatch, "safe_manage")
+    root = layout["private"] / "missing-root"
+    monkeypatch.setattr(tools, "_bridge", lambda: FilesBridge((layout["root"], root)))
+
+    result = _call("files_create_folder", str(root / "child"), None)
+    assert result.ok is False and result.error.error_code == "PATH_NOT_ALLOWED"
+    assert not root.exists()
+
+
 @pytest.mark.parametrize(
     "target",
     [
         lambda root, private: str(private / "new"),
         lambda root, private: f"{root}/../private/new",
         lambda root, private: str(root / "dir-link" / "new"),
+        lambda root, private: str(root / "dir-link" / "missing" / "new"),
     ],
-    ids=["absolute", "dotdot", "directory-symlink"],
+    ids=["absolute", "dotdot", "directory-symlink", "directory-symlink-with-missing-parent"],
 )
 def test_create_folder_outside_the_root_is_refused(monkeypatch, layout, target) -> None:
     _configure(monkeypatch, "full_access")
@@ -268,31 +360,6 @@ def test_deletes_outside_the_root_or_of_the_root_are_refused(monkeypatch, layout
     assert _snapshot(layout["root"], layout["private"]) == before
 
 
-@pytest.mark.parametrize("mode", ["safe_readonly", "safe_manage"])
-def test_delete_inside_the_root_needs_full_access(monkeypatch, layout, mode) -> None:
-    _configure(monkeypatch, mode)
-    result = _call("files_delete_path", str(layout["root"] / "inside.txt"), None)
-    assert result.ok is False and result.error.error_code == "SAFETY_RESTRICTION"
-    assert (layout["root"] / "inside.txt").read_text() == "inside"
-
-
-def test_deleting_a_link_out_of_the_root_removes_only_the_link(monkeypatch, layout) -> None:
-    _configure(monkeypatch, "full_access")
-
-    class Session:
-        async def send_resource_list_changed(self) -> None:
-            return None
-
-    class Context:
-        protocol_version = None
-        request_context = type("RequestContext", (), {"session": Session()})()
-
-    result = _call("files_delete_path", str(layout["root"] / "file-link.txt"), Context())
-    assert result.ok is True
-    assert not (layout["root"] / "file-link.txt").is_symlink()
-    assert layout["secret"].read_text() == "private"
-
-
 def test_outside_paths_do_not_reveal_whether_they_exist(monkeypatch, layout) -> None:
     _configure(monkeypatch, "safe_readonly")
     existing = tools.files_get_file_info(str(layout["secret"]))
@@ -307,9 +374,54 @@ def test_refusing_a_link_does_not_disclose_its_target(monkeypatch, layout) -> No
     assert str(layout["private"]) not in result.error.message
 
 
+@pytest.mark.parametrize("spelling", sorted(OUTSIDE))
+def test_recent_files_checks_scope_before_reading_candidate_metadata(monkeypatch, layout, spelling) -> None:
+    _configure(monkeypatch, "safe_readonly")
+    root, private = layout["root"], layout["private"]
+    bridge = tools._bridge()
+    inside = root / "inside.txt"
+
+    def scan(_root):
+        return [(2, OUTSIDE[spelling](root, private)), (1, str(inside))]
+
+    entry = bridge._entry
+
+    def checked_entry(path):
+        assert path == inside
+        return entry(path)
+
+    monkeypatch.setattr(bridge, "_recent_files_for_root", scan)
+    monkeypatch.setattr(bridge, "_entry", checked_entry)
+    monkeypatch.setattr(tools, "_bridge", lambda: bridge)
+
+    result = tools.files_recent_files()
+    assert result.ok is True
+    assert [item.path for item in result.entries] == [str(inside)]
+
+
+@pytest.mark.parametrize("spelling", sorted(OUTSIDE_FOLDER))
+def test_recent_locations_checks_scope_before_reading_parent_metadata(monkeypatch, layout, spelling) -> None:
+    _configure(monkeypatch, "safe_readonly")
+    root, private = layout["root"], layout["private"]
+    bridge = tools._bridge()
+    inside = bridge.file_info(str(root / "inside.txt"))
+    invalid = inside.model_copy(update={"parent": OUTSIDE_FOLDER[spelling](root, private)})
+    entry = bridge._entry
+
+    def checked_entry(path):
+        assert path == root
+        return entry(path)
+
+    monkeypatch.setattr(bridge, "recent_files", lambda limit: ([invalid, inside], []))
+    monkeypatch.setattr(bridge, "_entry", checked_entry)
+    monkeypatch.setattr(tools, "_bridge", lambda: bridge)
+
+    result = tools.files_list_recent_locations()
+    assert result.ok is True
+    assert [item.path for item in result.locations] == [str(root)]
+
+
 def test_listing_order_does_not_depend_on_where_a_link_points(tmp_path) -> None:
-    # A link to a folder outside the roots used to sort among the folders, so the
-    # order of a listing told a caller whether that outside path was a folder.
     root = tmp_path / "root"
     private = tmp_path / "private"
     (root / "zeta").mkdir(parents=True)

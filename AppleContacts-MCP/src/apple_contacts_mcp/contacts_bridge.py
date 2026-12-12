@@ -14,6 +14,7 @@ from typing import Any, Literal
 from apple_contacts_mcp.config import load_settings
 from apple_contacts_mcp.models import ContactDetail, ContactMethod, ContactSummary, CreateContactResponse, DeleteContactResponse, DuplicateCandidateGroup, DuplicateEvidence, ResolvedRecipientResponse
 from apple_contacts_mcp.phone_matching import MIN_PHONE_DIGITS, is_email, normalize_email, normalize_phone, phone_parts, same_email, same_phone
+from apple_mcp_common.apple_events import classify_apple_event_error
 from apple_mcp_common.native import HelperBundle, NativeHelperError, ensure_helper_bundle, helper_bundle_executable
 from apple_mcp_common.runtime import swift_trim
 
@@ -21,7 +22,6 @@ METHOD_FIELD_SEPARATOR = "\x1f"
 METHOD_RECORD_SEPARATOR = "\x1e"
 NO_CHANGE_SENTINEL = "__NOCHANGE__"
 SCRIPT_TIMEOUT_SECONDS = 30
-# Name lookups decorate Messages reads; give up quickly instead of stalling them.
 LOOKUP_HANDLES_TIMEOUT_SECONDS = 5
 MAX_SCRIPT_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_CONTACTS_PER_REQUEST = 1000
@@ -113,8 +113,6 @@ class AppleContactsBridge:
     def __init__(self, scripts_dir: Path | None = None, *, helper_source: Path | None = None, helper_build_dir: Path | None = None) -> None:
         self.helper_source = helper_source
         self.helper_build_dir = helper_build_dir
-        self._native_binary: Path | None = None
-        # The app macOS checked during the last permission_diagnostic, when the helper reports it.
         self.permission_client: str | None = None
 
     def permission_diagnostic(self) -> tuple[bool, ContactsBridgeError | None]:
@@ -197,7 +195,6 @@ class AppleContactsBridge:
             raise ContactsBridgeError("INVALID_INPUT", "query must not be empty", "Provide a non-empty name, phone number, or email address.")
         bounded_limit = max(1, min(limit, 100))
         phone_parts = self._phone_query_parts(query_text)
-        # An explicit extension query identifies a phone method, not a name.
         direct_matches = [] if phone_parts and phone_parts[1] is not None else self._search_contacts_by_name(query, bounded_limit)
         if direct_matches:
             return direct_matches
@@ -219,13 +216,10 @@ class AppleContactsBridge:
     def resolve_message_recipient(self, query: str, channel: str = "phone") -> ResolvedRecipientResponse:
         if channel not in {"phone", "email", "any"}:
             raise ContactsBridgeError("INVALID_INPUT", f"Unsupported channel '{channel}'.", "Use 'phone', 'email', or 'any'.")
-        # A complete email or phone names one method: only its exact owners count,
-        # never a contact whose stored value merely contains it.
         matches = self._exact_method_matches(query)
         if matches is None:
             matches = self.search_contacts(query, limit=10)
         elif not matches and self._is_short_code(query) and self.search_contacts(query, limit=1):
-            # A short code that only matches part of a stored number never picks a person.
             raise ContactsBridgeError(
                 "AMBIGUOUS_PHONE_NUMBER",
                 f"'{query.strip()}' has fewer than {MIN_PHONE_DIGITS} digits and only matches part of a stored phone number.",
@@ -369,12 +363,9 @@ class AppleContactsBridge:
                     for item in evidence:
                         if (item.kind, item.value) not in existing_pairs:
                             current_evidence.append(item)
+                    confidence = min(0.99, max(current.confidence, minimum_confidence) + (0.04 * max(0, len(current_evidence) - 1)))
                     grouped[key] = current.model_copy(
-                        update={
-                            "evidence": current_evidence,
-                            "confidence": min(0.99, max(current.confidence, minimum_confidence) + (0.04 * max(0, len(current_evidence) - 1))),
-                            "merge_recommended": min(0.99, max(current.confidence, minimum_confidence) + (0.04 * max(0, len(current_evidence) - 1))) >= 0.9,
-                        }
+                        update={"evidence": current_evidence, "confidence": confidence, "merge_recommended": confidence >= 0.9}
                     )
                     continue
                 group_key = "|".join(sorted(key))
@@ -641,8 +632,6 @@ class AppleContactsBridge:
         return [self._normalize_summary(item) for item in payload.get("items", []) if isinstance(item, dict)]
 
     def _map_script_error(self, error_text: str) -> ContactsBridgeError:
-        # The native helper reports permission failures as a JSON object naming
-        # the app macOS checked and exactly where to grant access.
         if error_text.startswith("{"):
             with suppress(json.JSONDecodeError):
                 payload = json.loads(error_text)
@@ -653,6 +642,9 @@ class AppleContactsBridge:
                         str(payload.get("message") or "The Contacts helper failed."),
                         str(suggestion) if suggestion else None,
                     )
+        failure = classify_apple_event_error(error_text, "Contacts") if self.helper_source is None else None
+        if failure and failure.kind == "automation_denied":
+            return ContactsBridgeError("PERMISSION_DENIED", error_text, failure.suggestion)
         lowered = error_text.lower()
         if "notes cannot be written" in lowered:
             return ContactsBridgeError("CONTACT_NOTE_UNAVAILABLE", error_text, "Leave note empty.")
@@ -662,7 +654,7 @@ class AppleContactsBridge:
                 "macOS denied access to Contacts.",
                 "Allow Contacts access for the host app or terminal and retry.",
             )
-        if "can't get person" in lowered or "can’t get person" in lowered:
+        if (failure is None or failure.kind == "object_not_found") and ("can't get person" in lowered or "can’t get person" in lowered):
             return ContactsBridgeError("CONTACT_NOT_FOUND", error_text, "Search contacts first to discover a valid contact id.")
         return ContactsBridgeError(
             "APPLESCRIPT_EXECUTION_FAILED",
@@ -697,8 +689,6 @@ class AppleContactsBridge:
     def _is_exact_match(self, contact: ContactSummary, query_text: str, normalized_query: str) -> bool:
         parts = self._phone_query_parts(query_text)
         if parts is not None and parts[1] is not None:
-            # Same rule as every other phone lookup, so two owners of one number
-            # with an extension are both exact and the result is ambiguous.
             return any(same_phone(query_text, method.value) for method in contact.phones)
         if query_text in {contact.name.lower(), contact.first_name.lower(), contact.last_name.lower()}:
             return True

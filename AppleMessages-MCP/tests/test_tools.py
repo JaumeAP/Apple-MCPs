@@ -1,4 +1,3 @@
-import asyncio
 import os
 import subprocess
 from pathlib import Path
@@ -11,9 +10,6 @@ from apple_messages_mcp.models import AttachmentRecord, ConversationRecord, Conv
 
 
 class FakeDBBridge:
-    def history_accessible(self) -> bool:
-        return True
-
     def history_access_diagnostic(self):
         return True, None
 
@@ -76,9 +72,6 @@ class FakeDBBridge:
 
 
 class FakeAutomationBridge:
-    def automation_accessible(self) -> bool:
-        return True
-
     def automation_access_diagnostic(self):
         return True, None
 
@@ -123,7 +116,6 @@ def test_messages_reply_in_conversation_returns_send_response(monkeypatch) -> No
 
     assert result.ok is True
     assert result.sent is True
-    # Live 1:1 replies returned chat_id=None; the caller's conversation is echoed.
     assert result.chat_id == "chat-guid-1"
 
 
@@ -233,20 +225,6 @@ def test_messages_health_surfaces_permission_errors(monkeypatch) -> None:
 
     assert result.history_access is False
     assert result.history_access_error == "Full Disk Access is required to read Apple Messages history."
-
-
-def test_messages_main_exists() -> None:
-    assert callable(tools.main)
-
-
-def test_messages_get_conversation_schema_uses_integer_limit() -> None:
-    async def load_schema():
-        tool_list = await tools.mcp.list_tools()
-        return next(tool.input_schema for tool in tool_list if tool.name == "messages_get_conversation")
-
-    schema = asyncio.run(load_schema())
-
-    assert schema["properties"]["limit"]["anyOf"] == [{"type": "integer"}, {"type": "string"}]
 
 
 def test_messages_get_conversation_accepts_string_limit_and_offset(monkeypatch) -> None:

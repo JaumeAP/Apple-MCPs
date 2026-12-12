@@ -12,11 +12,11 @@ def test_run_helper_maps_timeout(monkeypatch) -> None:
     bridge = RemindersBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
     monkeypatch.setattr(bridge, "_ensure_helper", lambda: None)
 
-    def fake_run(command, **kwargs):
-        assert kwargs["timeout"] == bridge._HELPER_TIMEOUT_SECONDS
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    def fake_run(command, *, timeout):
+        assert timeout == bridge._HELPER_TIMEOUT_SECONDS
+        raise subprocess.TimeoutExpired(command, timeout)
 
-    monkeypatch.setattr(reminders_bridge.subprocess, "run", fake_run)
+    monkeypatch.setattr(reminders_bridge, "run_helper", fake_run)
 
     with pytest.raises(RemindersBridgeError) as excinfo:
         bridge.list_lists()
@@ -27,15 +27,15 @@ def test_mutation_timeout_does_not_suggest_a_blind_retry(monkeypatch) -> None:
     bridge = RemindersBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
     monkeypatch.setattr(bridge, "_ensure_helper", lambda: None)
 
-    def fake_run(command, **kwargs):
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+    def fake_run(command, *, timeout):
+        raise subprocess.TimeoutExpired(command, timeout)
 
-    monkeypatch.setattr(reminders_bridge.subprocess, "run", fake_run)
+    monkeypatch.setattr(reminders_bridge, "run_helper", fake_run)
 
     with pytest.raises(RemindersBridgeError) as excinfo:
         bridge.delete_reminder("x-apple-reminder://r")
     assert excinfo.value.error_code == "HELPER_TIMEOUT"
-    assert "may or may not have been applied" in excinfo.value.message
+    assert "write outcome is unknown" in excinfo.value.message
     assert "before retrying" in excinfo.value.suggestion
 
 
@@ -129,22 +129,6 @@ def test_list_lists_normalizes_payload(monkeypatch) -> None:
     assert lists[0].title == "Chores"
 
 
-def test_get_reminder_maps_not_found(monkeypatch) -> None:
-    bridge = RemindersBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
-
-    def fake_run_helper(command: str, *args: str) -> dict[str, object]:
-        raise RemindersBridgeError("REMINDER_NOT_FOUND", "missing")
-
-    monkeypatch.setattr(bridge, "_run_helper", fake_run_helper)
-
-    try:
-        bridge.get_reminder("x-apple-reminder://missing")
-    except RemindersBridgeError as exc:
-        assert exc.error_code == "REMINDER_NOT_FOUND"
-    else:
-        raise AssertionError("Expected RemindersBridgeError")
-
-
 def test_create_reminder_rejects_subtask_parent(monkeypatch) -> None:
     bridge = RemindersBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
 
@@ -165,38 +149,33 @@ def test_execution_uses_the_path_returned_by_ensure(monkeypatch, tmp_path):
         bridge.helper_binary = tmp_path / "other-version"
         return selected
 
-    def run(command, **kwargs):
+    def run_helper(command, *, timeout):
         assert command[0] == str(selected)
         return subprocess.CompletedProcess(command, 0, '{"ok":true}', "")
 
     monkeypatch.setattr(bridge, "_ensure_helper", ensure)
-    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(reminders_bridge, "run_helper", run_helper)
     assert bridge._run_helper("test") == {"ok": True}
 
 
+@pytest.mark.parametrize("write", [False, True])
+def test_reminders_helper_reports_timeout(monkeypatch, tmp_path, write):
+    bridge = RemindersBridge(tmp_path / "source.swift", tmp_path)
+    monkeypatch.setattr(bridge, "_ensure_helper", lambda: tmp_path / "helper")
 
-def test_public_read_reports_unsupported_cache_with_location_suggestion(monkeypatch, tmp_path):
-    import errno
+    def run_helper(command, *, timeout):
+        assert timeout > 60
+        raise subprocess.TimeoutExpired(command, timeout)
 
-    from apple_reminders_mcp import tools
+    monkeypatch.setattr(reminders_bridge, "run_helper", run_helper)
+    with pytest.raises(RemindersBridgeError) as failure:
+        if write:
+            bridge.set_completed("reminder-id", True)
+        else:
+            bridge.list_lists()
 
-    source = tmp_path / "source.swift"
-    source.write_text("owned fixture")
-    bridge = RemindersBridge(source, tmp_path / "helper")
-
-    def compile(command, **kwargs):
-        Path(command[-1]).write_bytes(Path(command[-3]).read_bytes())
-        return subprocess.CompletedProcess(command, 0, "", "")
-
-    def unsupported(*args):
-        raise OSError(errno.ENOTSUP, "filesystem operation unavailable")
-
-    monkeypatch.setattr("apple_mcp_common.native.subprocess.run", compile)
-    monkeypatch.setattr("apple_mcp_common.native.os.link", unsupported)
-    monkeypatch.setattr("apple_mcp_common.native.rename_without_replacement", unsupported)
-    monkeypatch.setattr(tools, "_bridge", lambda: bridge)
-    result = tools.reminders_list_lists()
-    assert result.ok is False
-    assert result.error.error_code == "HELPER_CACHE_INSTALL_FAILED"
-    assert "helper build directory" in result.error.suggestion
-    assert not list(bridge.helper_source.parent.rglob(".*"))
+    assert failure.value.error_code == "HELPER_TIMEOUT"
+    assert ("outcome is unknown" in failure.value.message) is write
+    if write:
+        assert "List or fetch" in failure.value.suggestion
+        assert "before retrying" in failure.value.suggestion

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -14,9 +15,6 @@ def _clamp_limit(limit: int) -> int:
     return max(1, min(int(limit), MAX_LIMIT))
 
 
-def _like_pattern(query: str) -> str:
-    escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-    return f"%{escaped}%"
 
 _NSSTRING_MARKER = b"NSString"
 _TYPEDSTREAM_STRING_START = b"\x01+"
@@ -99,17 +97,15 @@ class MessagesDBBridge:
             self._has_attributed_body = "attributedBody" in columns
         return "m.attributedBody" if self._has_attributed_body else "NULL"
 
-    def history_accessible(self) -> bool:
-        accessible, _ = self.history_access_diagnostic()
-        return accessible
-
     def history_access_diagnostic(self) -> tuple[bool, MessagesDBBridgeError | None]:
         try:
-            with self._connect() as conn:
-                conn.execute("SELECT 1").fetchone()
+            with closing(self._connect()) as conn:
+                conn.execute("SELECT ROWID FROM message NOT INDEXED LIMIT 1").fetchone()
             return True, None
         except MessagesDBBridgeError as exc:
             return False, exc
+        except sqlite3.DatabaseError as exc:
+            return False, self._database_error(exc)
 
     def list_conversations(self, limit: int = 25, offset: int = 0, unread_only: bool = False) -> list[ConversationSummary]:
         with self._connect() as conn:
@@ -121,16 +117,14 @@ class MessagesDBBridge:
                 LEFT JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID
                 LEFT JOIN message m ON m.ROWID = cmj.message_id
                 GROUP BY c.ROWID
+                HAVING NOT ? OR COUNT(CASE WHEN COALESCE(m.is_from_me, 0) = 0 AND COALESCE(m.is_read, 1) = 0 THEN 1 END) > 0
                 ORDER BY last_date IS NULL, last_date DESC
                 LIMIT ? OFFSET ?
                 """,
-                (_clamp_limit(limit), offset),
+                (unread_only, _clamp_limit(limit), offset),
             ).fetchall()
 
-            conversations = [self._conversation_summary(conn, row) for row in rows]
-            if unread_only:
-                conversations = [item for item in conversations if item.unread_count > 0]
-            return conversations
+            return [self._conversation_summary(conn, row) for row in rows]
 
     def get_conversation(self, chat_id: str, limit: int = 50, offset: int = 0) -> ConversationRecord:
         with self._connect() as conn:
@@ -206,17 +200,14 @@ class MessagesDBBridge:
             # matches.
             body_col = self._body_column(conn)
             conn.create_function(_BODY_MATCH_FUNCTION, 2, _body_contains, deterministic=True)
-            # No byte-level prefilter: case folding can match text whose bytes
-            # differ from the query (STRASSE finds Straße), so only the decoded,
-            # case-folded comparison decides.
             body_clause = f"{_BODY_MATCH_FUNCTION}({body_col}, ?)"
-            body_params: list[object] = [query]
+            escaped_query = query.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+            pattern = f"%{escaped_query}%"
             clauses = [
-                "(COALESCE(m.text, '') LIKE ? ESCAPE '\\' OR COALESCE(m.subject, '') LIKE ? ESCAPE '\\'"
+                "(COALESCE(m.text, '') LIKE ? ESCAPE '!' OR COALESCE(m.subject, '') LIKE ? ESCAPE '!'"
                 f" OR (COALESCE(m.text, '') = '' AND {body_col} IS NOT NULL AND {body_clause}))"
             ]
-            pattern = _like_pattern(query)
-            params: list[object] = [pattern, pattern, *body_params]
+            params: list[object] = [pattern, pattern, query]
             if chat_id is not None:
                 clauses.append("(c.guid = ? OR CAST(c.ROWID AS TEXT) = ?)")
                 params.extend([chat_id, chat_id])
@@ -332,17 +323,25 @@ class MessagesDBBridge:
         try:
             conn = sqlite3.connect(f"file:{self.db_path}?mode=ro", uri=True)
         except sqlite3.OperationalError as exc:
-            message = str(exc)
-            lowered = message.lower()
-            if "authorization denied" in lowered or ("unable to open database file" in lowered and self.db_path.exists()):
-                raise MessagesDBBridgeError(
-                    "PERMISSION_DENIED",
-                    "Full Disk Access is required to read Apple Messages history.",
-                    "Grant Full Disk Access to the host app or terminal and retry.",
-                ) from exc
-            raise MessagesDBBridgeError("DB_OPEN_FAILED", message, "Inspect the Messages database path and retry.") from exc
+            raise self._database_error(exc) from exc
         conn.row_factory = sqlite3.Row
         return conn
+
+    def _database_error(self, exc: sqlite3.DatabaseError) -> MessagesDBBridgeError:
+        message = str(exc)
+        lowered = message.lower()
+        if (
+            getattr(exc, "sqlite_errorcode", None) in {sqlite3.SQLITE_AUTH, sqlite3.SQLITE_PERM}
+            or "authorization denied" in lowered
+            or "permission denied" in lowered
+            or ("unable to open database file" in lowered and self.db_path.exists())
+        ):
+            return MessagesDBBridgeError(
+                "PERMISSION_DENIED",
+                "Full Disk Access is required to read Apple Messages history.",
+                "Grant Full Disk Access to the host app or terminal and retry.",
+            )
+        return MessagesDBBridgeError("DB_OPEN_FAILED", message, "Inspect the Messages database path and retry.")
 
     def _conversation_summary(self, conn: sqlite3.Connection, row: sqlite3.Row) -> ConversationSummary:
         chat_rowid = int(row["rowid"])

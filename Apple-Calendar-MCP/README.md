@@ -86,6 +86,8 @@ claude mcp add --transport stdio --scope user apple-calendar -- uvx apple-calend
 
 ## Selecting calendar and event identifiers
 
+Ask `calendar_list_events` for at most 366 days and up to 500 events per request. Split longer searches by date.
+
 Call `calendar_list_calendars`, select the intended calendar by its displayed name and source, and pass its returned `calendar_id` unchanged to `calendar_list_events`, `calendar_create_event` or the destination of `calendar_update_event`. Native EventKit listings return native identifiers; automation listings use calendar names as identifiers. When EventKit can read calendars, a calendar name passed to `calendar_create_event` or `calendar_update_event` is resolved to its native calendar, ignoring case and extra whitespace, so the write keeps full alarm support. A name shared by several calendars returns `AMBIGUOUS_CALENDAR` with the candidates; pass the intended `calendar_id` instead. Unknown names return `CALENDAR_NOT_FOUND` and read-only calendars return `CALENDAR_READ_ONLY`. Without native calendar read access, names still use automation.
 
 After changing Calendar permissions, restart the MCP server and call `calendar_list_calendars` again to refresh identifiers. For full alarm replacement or clearing, list events with the native `calendar_id` and pass the returned native `event_id` to `calendar_update_event`. Existing `applescript::` event IDs still use automation after permissions change. Treat event IDs as opaque: re-list to obtain native IDs instead of rewriting an existing token. Calendar writability, safety modes and allowlists still apply.
@@ -145,9 +147,12 @@ These are policies enforced by the Python MCP server, not a macOS sandbox. Direc
 
 `stdio` is the default and recommended transport. Set `APPLE_CALENDAR_MCP_TRANSPORT=streamable-http` (with optional `APPLE_CALENDAR_MCP_HOST` and `APPLE_CALENDAR_MCP_PORT`) to serve Streamable HTTP instead.
 
+See [how to require a token over HTTP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/README.md#require-a-token-over-http).
+
 ## macOS Permissions
 
 - Calendar access is required
+- A call to the native helper stops after 90 seconds with `HELPER_TIMEOUT`. If it was a change, list or fetch the event before retrying, because the change may have happened.
 - `calendar_health` reports native `access_status`, read access, and write access without trying AppleScript fallback or requesting permissions. Explicit Calendar reads can still use the existing automation fallback.
 
 ## Launch Checklist
@@ -162,6 +167,7 @@ These are policies enforced by the Python MCP server, not a macOS sandbox. Direc
 
 - `tools/list` returns the full Calendar tool surface. Context-constrained clients can use `search_tools` first, then `get_tool_info` for the Calendar tool they need.
 - Before creating events, confirm the date, time, duration, and title with the user
+- When you create an event or list events in a time window, times without a UTC offset use your Mac's local time zone on the dates you enter.
 - Use Calendar for scheduled time blocks, meetings, and appointments
 
 ## Related
@@ -179,6 +185,8 @@ Event detail and list responses include alarm metadata. EventKit reports relativ
 Thanks to LightSpeedSpirit for the original event-alarm contribution in [PR #26](https://github.com/JonathanRReed/Apple-MCPs/pull/26).
 
 ### Repeating events
+
+Creating a repeating event requires native Calendar access. If Calendar automation is the only option, the server returns `UNSUPPORTED_OPERATION` before attempting to create the event through automation.
 
 With native access, each occurrence of a repeating event has its own `event_id` (`<id>@<original start>`); a bare id stands for the series' first occurrence. Writes still have to say how far they reach, so `calendar_update_event` and `calendar_delete_event` take two optional arguments that say which occurrences a write covers. `calendar_list_events` marks these events with `recurring: true`.
 

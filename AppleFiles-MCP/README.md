@@ -83,6 +83,8 @@ claude mcp add --transport stdio --scope user apple-files -- uvx apple-files-mcp
 
 `stdio` is the default and recommended transport. Set `APPLE_FILES_MCP_TRANSPORT=streamable-http` (with optional `APPLE_FILES_MCP_HOST` and `APPLE_FILES_MCP_PORT`) to serve Streamable HTTP instead.
 
+See [how to require a token over HTTP](https://github.com/JonathanRReed/Apple-MCPs/blob/main/README.md#require-a-token-over-http).
+
 ## Prompting Notes
 
 - `tools/list` returns the full Files tool surface. Context-constrained clients can use `search_tools` first, then `get_tool_info` for the Files tool they need.
@@ -93,7 +95,7 @@ claude mcp add --transport stdio --scope user apple-files -- uvx apple-files-mcp
 - Include the local iCloud Drive root when you want the assistant to work with iCloud documents.
 - `APPLE_FILES_MCP_ALLOWED_ROOTS` entries must be absolute paths (`~/` is expanded). An unset variable uses the default roots; a value with no entry (`,`) allows no path at all.
 - Create, copy and move refuse a destination with a path segment that starts with a dot below an allowed root, and a copy never carries execute permission bits.
-- Use `APPLE_FILES_MCP_SAFETY_MODE=safe_manage` for assistant workflows that need create and move, and `full_access` only for delete workflows.
+- Use `APPLE_FILES_MCP_SAFETY_MODE=safe_manage` to create folders, move files, and open ordinary files and folders. Deleting files requires `full_access`. Opening apps, installers, scripts, link documents, Finder aliases and any executable file is refused in every mode, `full_access` included. Use `files_reveal_in_finder` to show a file without opening it.
 
 ## Health And Recovery
 

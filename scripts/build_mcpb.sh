@@ -19,8 +19,7 @@
 # Outputs land in dist/mcpb/<name>-<version>.mcpb and the SHA-256 of every
 # bundle is printed (needed for MCP Registry entries).
 #
-# Requirements: macOS bash 3.2+, tar, shasum, npx (Node). `npx -y
-# @anthropic-ai/mcpb@2.1.2 pack` validates each manifest as part of packing.
+# Requirements: macOS bash 3.2+, tar, shasum, Python 3, Node.js and npm.
 
 set -euo pipefail
 
@@ -28,11 +27,11 @@ REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="$REPO_DIR/dist/mcpb"
 
 ALL_SERVERS="Apple-Tools-MCP Apple-Calendar-MCP AppleContacts-MCP AppleFiles-MCP AppleMail-MCP AppleMaps-MCP AppleMessages-MCP AppleNotes-MCP AppleReminders-MCP AppleShortcuts-MCP AppleSystem-MCP"
-# Domain packages the unified Apple-Tools-MCP server imports at runtime.
 SIBLING_SERVERS="AppleMail-MCP Apple-Calendar-MCP AppleReminders-MCP AppleShortcuts-MCP AppleNotes-MCP AppleMessages-MCP AppleContacts-MCP AppleFiles-MCP AppleSystem-MCP AppleMaps-MCP"
 
 STAGE_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/apple-mcpb.XXXXXX")"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
+PACKER_DIR="$STAGE_ROOT/packer"
 
 SHA_SUMMARY=""
 
@@ -41,7 +40,6 @@ die() {
   exit 1
 }
 
-# Folder name -> distribution name from that folder's pyproject.toml.
 dist_name_for_folder() {
   case "$1" in
     Apple-Tools-MCP) echo "apple-tools-mcp" ;;
@@ -59,8 +57,7 @@ dist_name_for_folder() {
   esac
 }
 
-# All local workspace packages a staged pyproject may reference, as
-# "distribution:Folder" pairs (bash 3.2 has no associative arrays).
+# (bash 3.2 has no associative arrays).
 WORKSPACE_PKGS="apple-mcp-common:AppleMCPCommon apple-tools-mcp:Apple-Tools-MCP apple-calendar-mcp:Apple-Calendar-MCP apple-contacts-mcp:AppleContacts-MCP apple-files-mcp:AppleFiles-MCP apple-mcp-mail:AppleMail-MCP apple-maps-mcp:AppleMaps-MCP apple-messages-mcp:AppleMessages-MCP apple-mcp-notes:AppleNotes-MCP apple-mcp-reminders:AppleReminders-MCP apple-shortcuts-mcp:AppleShortcuts-MCP apple-system-mcp:AppleSystem-MCP"
 
 # copy_tree <src_dir> <dst_dir>
@@ -90,9 +87,6 @@ copy_tree() {
   ) | (cd "$dst" && tar -xf -)
 }
 
-# vendor_pkg <src_dir> <dst_dir>
-# Minimal installable copy of a workspace package: pyproject + license/readme
-# (both referenced by the pyproject) + src/.
 vendor_pkg() {
   src="$1"
   dst="$2"
@@ -103,10 +97,6 @@ vendor_pkg() {
   copy_tree "$src/src" "$dst/src"
 }
 
-# rewrite_workspace_sources <pyproject> <vendor_prefix>
-# Point every `<dist> = { workspace = true }` line in [tool.uv.sources] at a
-# bundle-local path (<vendor_prefix>/<Folder>) so the bundle resolves its local
-# packages from vendor/ instead of the repo's uv workspace.
 rewrite_workspace_sources() {
   f="$1"
   prefix="$2"
@@ -127,9 +117,12 @@ rewrite_workspace_sources() {
 }
 
 # manifest_field <manifest.json> <field>
-# Read a top-level string field from our two-space-indented manifest files.
 manifest_field() {
-  sed -n 's/^  "'"$2"'": "\(.*\)",*$/\1/p' "$1" | head -1
+  python3 -c 'import json, sys
+with open(sys.argv[1], encoding="utf-8") as manifest:
+    value = json.load(manifest).get(sys.argv[2])
+if isinstance(value, str):
+    print(value)' "$1" "$2"
 }
 
 build_one() {
@@ -144,8 +137,6 @@ build_one() {
   vendor_pkg "$REPO_DIR/AppleMCPCommon" "$stage/vendor/AppleMCPCommon"
 
   if [ "$folder" = "Apple-Tools-MCP" ]; then
-    # The unified server depends on every sibling domain package; vendor them
-    # all so the bundle is self-contained.
     for s in $SIBLING_SERVERS; do
       vendor_pkg "$REPO_DIR/$s" "$stage/vendor/$s"
       rewrite_workspace_sources "$stage/vendor/$s/pyproject.toml" ".."
@@ -161,7 +152,7 @@ build_one() {
 
   out="$OUT_DIR/$name-$version.mcpb"
   echo "==> Packing $folder -> ${out#"$REPO_DIR"/}"
-  npx -y @anthropic-ai/mcpb@2.1.2 pack "$stage" "$out"
+  "$PACKER_DIR/node_modules/.bin/mcpb" pack "$stage" "$out"
 
   sha_line="$(shasum -a 256 "$out")"
   echo "SHA-256: $sha_line"
@@ -177,7 +168,9 @@ main() {
     done
   fi
 
-  mkdir -p "$OUT_DIR"
+  mkdir -p "$OUT_DIR" "$PACKER_DIR"
+  cp "$REPO_DIR"/scripts/release-build/package{,-lock}.json "$PACKER_DIR/"
+  (cd "$PACKER_DIR" && npm ci --ignore-scripts --no-audit --no-fund)
 
   for folder in $servers; do
     build_one "$folder"

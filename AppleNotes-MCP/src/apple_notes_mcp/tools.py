@@ -19,17 +19,20 @@ from apple_notes_mcp.models import (
     DeleteFolderResponse,
     DeleteNoteResponse,
     ErrorResponse,
+    FolderInfo,
     FolderListResponse,
     FolderMutationResponse,
     HealthResponse,
     MoveNoteResponse,
+    NoteDetail,
     NoteListResponse,
     NoteResponse,
     NotesCapabilities,
+    NoteSummary,
     ToolError,
 )
 from apple_notes_mcp.notes_bridge import AppleNotesBridge, NotesBridgeError, build_bridge
-from apple_notes_mcp.permissions import SAFETY_ENV_VAR, SafetyError, ensure_action_allowed
+from apple_notes_mcp.permissions import SAFETY_ENV_VAR, SafetyError, ensure_action_allowed, ensure_mode_allowed
 
 _NOTE_ID_DESCRIPTION = "note_id from notes_list_notes or notes_search_notes; pass it unchanged."
 _ACCOUNT_FILTER_DESCRIPTION = "Exact Notes account name from notes_list_accounts, for example iCloud. Omit to include all accounts."
@@ -48,7 +51,7 @@ SERVER_INSTRUCTIONS = (
     + untrusted_content_note("Note titles and contents")
 )
 
-mcp = AppleMCPServer("Apple Notes MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
+mcp = AppleMCPServer("Apple Notes MCP", env_prefix="APPLE_NOTES_MCP", instructions=SERVER_INSTRUCTIONS, version=load_settings().version)
 
 
 def _bridge() -> AppleNotesBridge:
@@ -57,10 +60,6 @@ def _bridge() -> AppleNotesBridge:
 
 def _error_response(error_code: str, message: str, suggestion: str | None = None) -> ErrorResponse:
     return ErrorResponse(error=ToolError(error_code=error_code, message=message, suggestion=suggestion))
-
-
-def _capabilities() -> NotesCapabilities:
-    return NotesCapabilities()
 
 
 def _resource_json(value: object) -> str:
@@ -78,15 +77,6 @@ def _coerce_int_arg(name: str, value: int | str, *, minimum: int | None = None) 
     return normalized
 
 
-def _folder_account_name(folder_id: str | None) -> str | None:
-    if folder_id is None:
-        return None
-    for folder in _bridge().list_folders():
-        if folder.folder_id == folder_id:
-            return folder.account_name
-    raise NotesBridgeError("FOLDER_NOT_FOUND", f"No folder matched '{folder_id}'.", "List folders first to discover valid folder ids.")
-
-
 def _scope_visible(account_name: str, folder_name: str | None = None) -> bool:
     settings = load_settings()
     return (not settings.allowed_accounts or account_name in settings.allowed_accounts) and (
@@ -98,7 +88,7 @@ def _visible_notes(notes):
     return [note for note in notes if _scope_visible(note.account_name, note.folder_name)]
 
 
-def _folder_info(folder_id: str | None):
+def _folder_info(folder_id: str | None) -> FolderInfo | None:
     if folder_id is None:
         return None
     for folder in _bridge().list_folders():
@@ -106,6 +96,45 @@ def _folder_info(folder_id: str | None):
             return folder
     # Fail closed: an unresolved folder must not skip the allowlist check.
     raise NotesBridgeError("FOLDER_NOT_FOUND", f"No folder matched '{folder_id}'.", "List folders first to discover valid folder ids.")
+
+
+def _require_folder_info(folder_id: str) -> FolderInfo:
+    folder = _folder_info(folder_id)
+    if folder is None:
+        raise NotesBridgeError("FOLDER_NOT_FOUND", f"No folder matched '{folder_id}'.", "List folders first to discover valid folder ids.")
+    return folder
+
+
+def _authorized_folders(account_name: str | None = None) -> list[FolderInfo]:
+    ensure_action_allowed(
+        "notes_list_folders",
+        account_name,
+        filter_accounts=account_name is None,
+        filter_folders=True,
+    )
+    return [folder for folder in _bridge().list_folders(account_name=account_name) if _scope_visible(folder.account_name, folder.name)]
+
+
+def _authorize_note_query(action: str, account_name: str | None, folder_id: str | None) -> None:
+    if account_name is not None:
+        ensure_action_allowed(action, account_name, filter_folders=True)
+    folder = _folder_info(folder_id)
+    if folder is not None:
+        ensure_action_allowed(action, folder.account_name, folder.name)
+    elif account_name is None:
+        ensure_action_allowed(action, None, None, filter_accounts=True, filter_folders=True)
+
+
+def _authorized_notes(account_name: str | None = None, folder_id: str | None = None) -> list[NoteSummary]:
+    folder_id = folder_id or None
+    _authorize_note_query("notes_list_notes", account_name, folder_id)
+    return _visible_notes(_bridge().list_notes(account_name=account_name, folder_id=folder_id))
+
+
+def _authorized_note(action: str, note_id: str) -> NoteDetail:
+    note = _bridge().get_note(note_id)
+    ensure_action_allowed(action, note.account_name, note.folder_name)
+    return note
 
 
 @mcp.resource(
@@ -117,7 +146,7 @@ def _folder_info(folder_id: str | None):
     annotations=Annotations(audience=["assistant"], priority=0.9),
 )
 def notes_folders_resource() -> str:
-    folders = [folder for folder in _bridge().list_folders() if _scope_visible(folder.account_name, folder.name)]
+    folders = _authorized_folders()
     return _resource_json({"folders": [item.model_dump() for item in folders], "count": len(folders)})
 
 
@@ -130,7 +159,7 @@ def notes_folders_resource() -> str:
     annotations=Annotations(audience=["assistant"], priority=0.8),
 )
 def notes_recent_resource() -> str:
-    notes = sorted(_visible_notes(_bridge().list_notes()), key=lambda item: item.modified_epoch or 0, reverse=True)[:25]
+    notes = sorted(_authorized_notes(), key=lambda item: item.modified_epoch or 0, reverse=True)[:25]
     return _resource_json({"notes": [item.model_dump() for item in notes], "count": len(notes)})
 
 
@@ -143,9 +172,8 @@ def notes_recent_resource() -> str:
     annotations=Annotations(audience=["assistant"], priority=0.7),
 )
 def notes_note_resource(note_id: str) -> str:
-    note = _bridge().get_note(note_id)
     # Same allowlist gate as notes_get_note; Apple-Tools-MCP re-registers this function.
-    ensure_action_allowed("notes_get_note", note.account_name, note.folder_name)
+    note = _authorized_note("notes_get_note", note_id)
     return _resource_json(note.model_dump())
 
 
@@ -194,7 +222,7 @@ def notes_health() -> HealthResponse:
         version=settings.version,
         safety_mode=settings.safety_mode,
         safety_mode_warning=safety_mode_warning(SAFETY_ENV_VAR, settings.safety_mode),
-        capabilities=_capabilities(),
+        capabilities=NotesCapabilities(),
     )
 
 
@@ -240,7 +268,7 @@ async def notes_recheck_permissions(ctx: Context) -> HealthResponse:
 )
 def notes_list_accounts() -> AccountListResponse | ErrorResponse:
     try:
-        ensure_action_allowed("notes_list_accounts")
+        ensure_action_allowed("notes_list_accounts", filter_accounts=True, filter_folders=True)
         accounts = [account for account in _bridge().list_accounts() if _scope_visible(account.name)]
         return AccountListResponse(accounts=accounts, count=len(accounts))
     except (SafetyError, NotesBridgeError) as exc:
@@ -261,8 +289,7 @@ def notes_list_folders(
     try:
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
-        ensure_action_allowed("notes_list_folders", account_name)
-        folders = [folder for folder in _bridge().list_folders(account_name=account_name) if _scope_visible(folder.account_name, folder.name)]
+        folders = _authorized_folders(account_name=account_name)
         page = folders[offset_value : offset_value + limit_value]
         return FolderListResponse(folders=page, count=len(page))
     except SafetyError as exc:
@@ -288,10 +315,7 @@ def notes_list_notes(
     try:
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
-        folder_id = folder_id or None
-        folder = _folder_info(folder_id)
-        ensure_action_allowed("notes_list_notes", account_name or (folder.account_name if folder is not None else None), folder.name if folder is not None else None)
-        notes = _visible_notes(_bridge().list_notes(account_name=account_name, folder_id=folder_id))
+        notes = _authorized_notes(account_name=account_name, folder_id=folder_id)
         page = notes[offset_value : offset_value + limit_value]
         return NoteListResponse(notes=page, count=len(page))
     except SafetyError as exc:
@@ -310,8 +334,7 @@ def notes_list_notes(
 )
 def notes_get_note(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> NoteResponse | ErrorResponse:
     try:
-        note = _bridge().get_note(note_id)
-        ensure_action_allowed("notes_get_note", note.account_name, note.folder_name)
+        note = _authorized_note("notes_get_note", note_id)
         return NoteResponse(note=note)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -336,8 +359,7 @@ def notes_search_notes(
         limit_value = _coerce_int_arg("limit", limit, minimum=1)
         offset_value = _coerce_int_arg("offset", offset, minimum=0)
         folder_id = folder_id or None
-        folder = _folder_info(folder_id)
-        ensure_action_allowed("notes_search_notes", account_name or (folder.account_name if folder is not None else None), folder.name if folder is not None else None)
+        _authorize_note_query("notes_search_notes", account_name, folder_id)
         # Filter before paging: a cap applied first could fill up with blocked notes.
         notes = _visible_notes(_bridge().search_notes(query=query, account_name=account_name, folder_id=folder_id, limit=None))
         page = notes[offset_value : offset_value + limit_value]
@@ -365,10 +387,11 @@ def notes_create_note(
     try:
         if not title.strip():
             raise ValueError("title must not be empty")
-        folder = _folder_info(folder_id)
-        account_name = folder.account_name if folder is not None else None
-        ensure_action_allowed("notes_create_note", account_name, folder.name if folder is not None else None)
+        ensure_mode_allowed("notes_create_note")
+        folder = _require_folder_info(folder_id)
+        ensure_action_allowed("notes_create_note", folder.account_name, folder.name)
         note = _bridge().create_note(title=title.strip(), folder_id=folder_id, body_html=body_html, tags=tags)
+        ensure_action_allowed("notes_create_note", note.account_name, note.folder_name)
         return NoteResponse(note=note)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -395,15 +418,16 @@ def notes_update_note(
     tags: Annotated[list[str] | None, Field(description=_TAGS_DESCRIPTION)] = None,
 ) -> NoteResponse | ErrorResponse:
     try:
+        ensure_mode_allowed("notes_update_note")
         folder_id = folder_id or None
         current = _bridge().get_note(note_id)
         # Both the note's current folder and any destination must be allowed.
         ensure_action_allowed("notes_update_note", current.account_name, current.folder_name)
-        target_folder = _folder_info(folder_id) if folder_id is not None else None
-        target_account = target_folder.account_name if target_folder is not None else current.account_name
-        target_folder_name = target_folder.name if target_folder is not None else current.folder_name
-        ensure_action_allowed("notes_update_note", target_account, target_folder_name)
+        if folder_id is not None:
+            target_folder = _require_folder_info(folder_id)
+            ensure_action_allowed("notes_update_note", target_folder.account_name, target_folder.name)
         note = _bridge().update_note(note_id, title=title, body_html=body_html, folder_id=folder_id, tags=tags)
+        ensure_action_allowed("notes_update_note", note.account_name, note.folder_name)
         return NoteResponse(note=note)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -427,6 +451,7 @@ def notes_append_to_note(
     body_html: Annotated[str | None, Field(description="HTML to append to the end of the note. Provide this or body_text.")] = None,
 ) -> NoteResponse | ErrorResponse:
     try:
+        ensure_mode_allowed("notes_append_to_note")
         current = _bridge().get_note(note_id)
         ensure_action_allowed("notes_append_to_note", current.account_name, current.folder_name)
         if body_html is None and body_text is not None:
@@ -437,6 +462,7 @@ def notes_append_to_note(
         if not body_html:
             return _error_response("INVALID_INPUT", "Provide body_text or body_html.", "Supply at least one of body_text or body_html.")
         note = _bridge().append_to_note(note_id, body_html)
+        ensure_action_allowed("notes_append_to_note", note.account_name, note.folder_name)
         return NoteResponse(note=note)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -452,6 +478,7 @@ def notes_append_to_note(
 )
 def notes_delete_note(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> DeleteNoteResponse | ErrorResponse:
     try:
+        ensure_mode_allowed("notes_delete_note")
         current = _bridge().get_note(note_id)
         ensure_action_allowed("notes_delete_note", current.account_name, current.folder_name)
         deleted = _bridge().delete_note(note_id)
@@ -473,13 +500,14 @@ def notes_move_note(
     folder_id: Annotated[str, Field(description="folder_id of the destination folder, from notes_list_folders.")],
 ) -> MoveNoteResponse | ErrorResponse:
     try:
+        ensure_mode_allowed("notes_move_note")
         current = _bridge().get_note(note_id)
         ensure_action_allowed("notes_move_note", current.account_name, current.folder_name)
         # Required here: "" must fail as FOLDER_NOT_FOUND, never mean "no move".
-        target_folder = _folder_info(folder_id)
-        target_account = target_folder.account_name if target_folder is not None else None
-        ensure_action_allowed("notes_move_note", target_account, target_folder.name if target_folder is not None else None)
+        target_folder = _require_folder_info(folder_id)
+        ensure_action_allowed("notes_move_note", target_folder.account_name, target_folder.name)
         note = _bridge().move_note(note_id, folder_id)
+        ensure_action_allowed("notes_move_note", note.account_name, note.folder_name)
         return MoveNoteResponse(note=note)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -499,15 +527,38 @@ def notes_create_folder(
     parent_folder_id: Annotated[str | None, Field(description="folder_id from notes_list_folders to nest the new folder inside. Omit for a top-level folder.")] = None,
 ) -> FolderMutationResponse | ErrorResponse:
     try:
-        if not folder_name.strip():
+        normalized_name = folder_name.strip()
+        if not normalized_name:
             raise ValueError("folder_name must not be empty")
+        parent_folder_id = parent_folder_id or None
+        ensure_action_allowed("notes_create_folder", account_name, normalized_name)
         # Check the parent too: a folder created inside a blocked one would
         # open that subtree to the name-based checks.
-        parent = _folder_info(parent_folder_id or None)
-        if parent is not None:
+        if parent_folder_id is not None:
+            parent = _require_folder_info(parent_folder_id)
             ensure_action_allowed("notes_create_folder", parent.account_name, parent.name)
-        ensure_action_allowed("notes_create_folder", account_name, folder_name.strip())
-        folder = _bridge().create_folder(folder_name=folder_name.strip(), account_name=account_name, parent_folder_id=parent_folder_id or None)
+            if parent.account_name != account_name:
+                return _error_response(
+                    "INVALID_INPUT",
+                    f"Parent folder '{parent_folder_id}' belongs to account '{parent.account_name}', not '{account_name}'.",
+                    "Pass the parent folder's account_name or omit parent_folder_id.",
+                )
+        folder = _bridge().create_folder(folder_name=normalized_name, account_name=account_name, parent_folder_id=parent_folder_id)
+        # A write has already happened. Report that fact without disclosing another account.
+        if folder.account_name != account_name:
+            return _error_response(
+                "ACCOUNT_BLOCKED",
+                "Notes created a folder outside the requested account.",
+                "Check the folder in Notes before you retry.",
+            )
+        try:
+            ensure_action_allowed("notes_create_folder", folder.account_name, folder.name)
+        except SafetyError as exc:
+            return _error_response(
+                exc.error_code,
+                "Notes created a folder outside the allowed scope.",
+                "Check the folder in Notes before you retry.",
+            )
         return FolderMutationResponse(folder=folder)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -528,10 +579,12 @@ def notes_rename_folder(
     folder_name: Annotated[str, Field(description="New folder name.")],
 ) -> FolderMutationResponse | ErrorResponse:
     try:
-        target = _folder_info(folder_id)
+        ensure_mode_allowed("notes_rename_folder")
+        target = _require_folder_info(folder_id)
         ensure_action_allowed("notes_rename_folder", target.account_name, target.name)
         ensure_action_allowed("notes_rename_folder", target.account_name, folder_name)
         renamed = _bridge().rename_folder(folder_id, folder_name)
+        ensure_action_allowed("notes_rename_folder", renamed.account_name, renamed.name)
         return FolderMutationResponse(folder=renamed)
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)
@@ -547,7 +600,8 @@ def notes_rename_folder(
 )
 def notes_delete_folder(folder_id: Annotated[str, Field(description="folder_id from notes_list_folders. Deletes the folder together with its notes and subfolders.")]) -> DeleteFolderResponse | ErrorResponse:
     try:
-        folder = _folder_info(folder_id)
+        ensure_mode_allowed("notes_delete_folder")
+        folder = _require_folder_info(folder_id)
         ensure_action_allowed("notes_delete_folder", folder.account_name, folder.name)
         # Notes deletes nested subfolders too: each one must pass the allowlist.
         folders = _bridge().list_folders()
@@ -578,8 +632,7 @@ def notes_delete_folder(folder_id: Annotated[str, Field(description="folder_id f
 )
 def notes_list_attachments(note_id: Annotated[str, Field(description=_NOTE_ID_DESCRIPTION)]) -> AttachmentListResponse | ErrorResponse:
     try:
-        note = _bridge().get_note(note_id)
-        ensure_action_allowed("notes_list_attachments", note.account_name, note.folder_name)
+        note = _authorized_note("notes_list_attachments", note_id)
         return AttachmentListResponse(attachments=note.attachments, count=len(note.attachments))
     except SafetyError as exc:
         return _error_response(exc.error_code, exc.message, exc.suggestion)

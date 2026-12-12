@@ -1360,7 +1360,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Open an application through the unified Apple control plane using its name or bundle identifier.",
+      "description": "Open an allow-listed application through the unified Apple control plane using its name or bundle identifier. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and a target listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -1381,16 +1381,24 @@
         "cross-app",
         "open",
         "application",
+        "allow",
+        "listed",
         "control",
         "plane",
         "using",
         "its",
         "name",
         "bundle",
-        "identifier"
+        "identifier",
+        "requires",
+        "requir",
+        "system",
+        "mcp",
+        "safety",
+        "mode"
       ],
       "title": "Apple Open Application",
-      "usage_intent": "Open an application through the unified Apple control plane using its name or bundle identifier."
+      "usage_intent": "Open an allow-listed application through the unified Apple control plane using its name or bundle identifier. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and a target listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -1665,7 +1673,7 @@
         "text: string (optional)",
         "label: string (optional)"
       ],
-      "description": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click_menu_path, press_keys, type_text, click_button, choose_popup_value) require full_access and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty), and that app must come to the front before any input is sent. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Every action (list_menu_bar_items, click_menu_path, press_keys, type_text, click_button, choose_popup_value) requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty), and that app must come to the front before any action runs. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -1699,11 +1707,11 @@
         "cannot",
         "complete",
         "task",
-        "input",
-        "click"
+        "every",
+        "menu"
       ],
       "title": "Apple Control Frontmost App",
-      "usage_intent": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Input actions (click_menu_path, press_keys, type_text, click_button, choose_popup_value) require full_access and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty), and that app must come to the front before any input is sent. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Use the unified Apple control plane for bounded GUI fallback actions when a native app-domain tool cannot complete the task. Every action (list_menu_bar_items, click_menu_path, press_keys, type_text, click_button, choose_popup_value) requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty), and that app must come to the front before any action runs. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -2742,7 +2750,7 @@
         "limit: integer (optional)",
         "account: string (optional)"
       ],
-      "description": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account.",
+      "description": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Omit mailbox to search inboxes. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2772,15 +2780,15 @@
         "unread",
         "filters",
         "filter",
+        "omit",
+        "inboxes",
+        "inbox",
         "without",
         "accounts",
-        "are",
-        "searched",
-        "order",
-        "limit"
+        "are"
       ],
       "title": "Search Mail",
-      "usage_intent": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account."
+      "usage_intent": "Search Apple Mail messages by query with optional account, mailbox and unread filters. Omit mailbox to search inboxes. Without account, accounts are searched in Mail's order and the limit can be filled by the first one; pass account (as returned by mail_list_mailboxes) to search a specific account."
     },
     {
       "aliases": [
@@ -2937,7 +2945,7 @@
         "reply_all: boolean (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access (check `sent` in the result).",
+      "description": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
       "domain": "apple",
       "example_calls": [
         {
@@ -2975,7 +2983,7 @@
         "sent"
       ],
       "title": "Reply to Message",
-      "usage_intent": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access (check `sent` in the result)."
+      "usage_intent": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery."
     },
     {
       "aliases": [
@@ -2992,7 +3000,7 @@
         "from_account: string (optional)",
         "limit: integer (optional)"
       ],
-      "description": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access (check `sent` in the result).",
+      "description": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3030,7 +3038,7 @@
         "acces"
       ],
       "title": "Reply To Latest In Thread",
-      "usage_intent": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access (check `sent` in the result)."
+      "usage_intent": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery."
     },
     {
       "aliases": [
@@ -3046,7 +3054,7 @@
         "body: string (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access (check `sent` in the result).",
+      "description": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access; a true `sent` means Mail accepted the forward for sending without confirming delivery.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3084,7 +3092,7 @@
         "immediately"
       ],
       "title": "Forward Message",
-      "usage_intent": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access (check `sent` in the result)."
+      "usage_intent": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access; a true `sent` means Mail accepted the forward for sending without confirming delivery."
     },
     {
       "aliases": [
@@ -3282,7 +3290,7 @@
         "attachments: array (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender.",
+      "description": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender. A true `sent` means Mail accepted the message for sending without confirming delivery.",
       "domain": "apple",
       "example_calls": [
         {
@@ -3314,10 +3322,13 @@
         "addres",
         "name",
         "set",
-        "sender"
+        "sender",
+        "true",
+        "sent",
+        "means"
       ],
       "title": "Send Email",
-      "usage_intent": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender."
+      "usage_intent": "Send an email immediately via Apple Mail. Optionally specify from_account as an email address or account name to set the sender. A true `sent` means Mail accepted the message for sending without confirming delivery."
     },
     {
       "aliases": [
@@ -3419,8 +3430,8 @@
       "example_calls": [
         {
           "arguments": {
-            "end_iso": "2026-04-07T18:00:00",
-            "start_iso": "2026-04-07T18:00:00"
+            "end_iso": "2026-04-07T19:00:00Z",
+            "start_iso": "2026-04-07T18:00:00Z"
           },
           "tool": "calendar_list_events"
         }
@@ -3517,8 +3528,8 @@
         {
           "arguments": {
             "calendar_id": "example_calendar_id",
-            "end_iso": "2026-04-07T18:00:00",
-            "start_iso": "2026-04-07T18:00:00",
+            "end_iso": "2026-04-07T19:00:00Z",
+            "start_iso": "2026-04-07T18:00:00Z",
             "title": "example_title"
           },
           "tool": "calendar_create_event"
@@ -4841,7 +4852,7 @@
       "argument_summary": [
         "path: string (required)"
       ],
-      "description": "Open a file or folder in the default app. Requires safe_manage or full_access safety mode.",
+      "description": "Open a file or folder in the default app. Requires safe_manage or full_access. Refuses executables, installers, scripts, link documents and Finder aliases in every mode.",
       "domain": "apple",
       "example_calls": [
         {
@@ -4873,11 +4884,12 @@
         "full",
         "access",
         "acces",
-        "safety",
-        "mode"
+        "refuses",
+        "refus",
+        "executables"
       ],
       "title": "Open Path",
-      "usage_intent": "Open a file or folder in the default app. Requires safe_manage or full_access safety mode."
+      "usage_intent": "Open a file or folder in the default app. Requires safe_manage or full_access. Refuses executables, installers, scripts, link documents and Finder aliases in every mode."
     },
     {
       "aliases": [
@@ -6220,7 +6232,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Open an application by name using macOS.",
+      "description": "Open an allow-listed application by name or bundle identifier on macOS. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6242,12 +6254,23 @@
         "system",
         "open",
         "application",
+        "allow",
+        "listed",
         "name",
-        "using",
-        "maco"
+        "bundle",
+        "identifier",
+        "maco",
+        "requires",
+        "requir",
+        "mcp",
+        "safety",
+        "mode",
+        "full",
+        "access",
+        "acces"
       ],
       "title": "Open Application",
-      "usage_intent": "Open an application by name using macOS."
+      "usage_intent": "Open an allow-listed application by name or bundle identifier on macOS. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6261,7 +6284,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "List the top-level menu bar items for an application. This is a GUI fallback tool.",
+      "description": "List the top-level menu bar items for a named allow-listed application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6288,14 +6311,18 @@
         "item",
         "top",
         "level",
+        "named",
+        "allow",
+        "listed",
         "application",
         "this",
         "thi",
         "fallback",
-        "tool"
+        "tool",
+        "requires"
       ],
       "title": "List Menu Bar Items",
-      "usage_intent": "List the top-level menu bar items for an application. This is a GUI fallback tool."
+      "usage_intent": "List the top-level menu bar items for a named allow-listed application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6310,7 +6337,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6348,7 +6375,7 @@
         "requir"
       ],
       "title": "Click Menu Path",
-      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Click a menu path in a named application, for example ['File', 'New Window']. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6364,7 +6391,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6398,11 +6425,11 @@
         "tool",
         "requires",
         "requir",
-        "full",
-        "access"
+        "mcp",
+        "safety"
       ],
       "title": "Press Keys",
-      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Press a key or key chord in a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6417,7 +6444,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6450,12 +6477,12 @@
         "tool",
         "requires",
         "requir",
-        "full",
-        "access",
-        "acces"
+        "mcp",
+        "safety",
+        "mode"
       ],
       "title": "Type Text",
-      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Type text into the focused control of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6472,7 +6499,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6505,12 +6532,12 @@
         "tool",
         "requires",
         "requir",
-        "full",
-        "access",
-        "acces"
+        "mcp",
+        "safety",
+        "mode"
       ],
       "title": "Click Button",
-      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Click a named button in the front window of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -6527,7 +6554,7 @@
         "application: string (optional)",
         "bundle_id: string (optional)"
       ],
-      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed.",
+      "description": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed.",
       "domain": "apple",
       "example_calls": [
         {
@@ -6565,7 +6592,7 @@
         "requir"
       ],
       "title": "Choose Pop-Up Value",
-      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires full_access, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; GUI input is off while it is empty). Input is never sent to the frontmost app implicitly. Terminals, script editors and automation apps are always refused, even if allow-listed."
+      "usage_intent": "Choose a value from a named pop-up button in the front window of a named application. This is a GUI fallback tool. Requires APPLE_SYSTEM_MCP_SAFETY_MODE=full_access, per-action user confirmation, and application or bundle_id naming a running app whose bundle id is listed in APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS (comma-separated bundle ids; off while empty). Actions never target the frontmost app implicitly. Terminals, script editors, automation apps, launchers, password managers, and authorization dialogs are always refused, even if allow-listed."
     },
     {
       "aliases": [
@@ -8120,7 +8147,7 @@
         "text: string (optional)",
         "service_name: string (optional)"
       ],
-      "description": "Send a file attachment via Apple Messages to a recipient. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again.",
+      "description": "Send a file attachment via Apple Messages to a recipient. Attachments are disabled until APPLE_MESSAGES_MCP_ALLOWED_ROOTS is configured, and verified regular files are staged privately before Messages sends them. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: STAGING_FAILED means private staging failed before sending, ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again.",
       "domain": "apple",
       "example_calls": [
         {
@@ -8146,19 +8173,19 @@
         "file",
         "via",
         "recipient",
-        "optionally",
-        "include",
-        "text",
-        "message",
-        "which",
-        "sent",
-        "after",
-        "waits",
-        "wait",
-        "seconds"
+        "attachments",
+        "are",
+        "disabled",
+        "until",
+        "mcp",
+        "allowed",
+        "roots",
+        "root",
+        "configured",
+        "verified"
       ],
       "title": "Send Attachment",
-      "usage_intent": "Send a file attachment via Apple Messages to a recipient. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again."
+      "usage_intent": "Send a file attachment via Apple Messages to a recipient. Attachments are disabled until APPLE_MESSAGES_MCP_ALLOWED_ROOTS is configured, and verified regular files are staged privately before Messages sends them. Optionally include a text message, which is sent after the file. Waits up to 20 seconds for Messages to confirm the transfer: STAGING_FAILED means private staging failed before sending, ATTACHMENT_NOT_DELIVERED means the file failed, and SEND_STATUS_UNKNOWN means check the conversation before sending again."
     },
     {
       "aliases": [

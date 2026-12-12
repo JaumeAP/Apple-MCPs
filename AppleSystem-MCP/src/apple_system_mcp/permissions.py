@@ -36,7 +36,6 @@ READ_ONLY_ACTIONS = {
 MANAGE_ACTIONS = {
     "system_set_clipboard",
     "system_show_notification",
-    "system_open_application",
     "system_set_appearance_mode",
     "system_set_show_all_extensions",
     "system_set_show_hidden_files",
@@ -47,12 +46,13 @@ MANAGE_ACTIONS = {
     "system_set_reduce_motion",
     "system_set_increase_contrast",
     "system_set_reduce_transparency",
-    "system_gui_list_menu_bar_items",
 }
 
-# GUI actions that send clicks or keystrokes to another app can run arbitrary
-# commands (for example, typing into a shell), so they need full_access.
+# App launch and GUI actions that send clicks or keystrokes to another app can run
+# arbitrary commands (for example, typing into a shell), so they need full_access.
 FULL_ACCESS_ACTIONS = {
+    "system_open_application",
+    "system_gui_list_menu_bar_items",
     "system_gui_click_menu_path",
     "system_gui_press_keys",
     "system_gui_type_text",

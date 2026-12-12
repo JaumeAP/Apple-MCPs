@@ -11,7 +11,7 @@ async def files_open_path(
 ) -> Any:
     """Open Path
 
-    Open a file or folder in the default app. Requires safe_manage or full_access safety mode.
+    Open a file or folder in the default app. Requires safe_manage or full_access. Refuses executables, installers, scripts, link documents and Finder aliases in every mode.
 
     Example:
         await files_open_path(client, path='/path/to/item')

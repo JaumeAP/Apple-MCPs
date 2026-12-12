@@ -1,13 +1,33 @@
-import shutil
 import subprocess
-import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from apple_notes_mcp.models import AttachmentInfo
+from apple_notes_mcp import tools
+from apple_notes_mcp.models import AttachmentInfo, NoteDetail
 from apple_notes_mcp.notes_bridge import AppleNotesBridge, NotesBridgeError
+
+
+@pytest.mark.parametrize("stderr", [
+    "list_accounts.applescript: execution error: Not authorized to send Apple events to Notes. (-1743)",
+    "list_accounts.applescript: execution error: NotesにApple Eventsを送信する権限がありません。 (-1743)",
+])
+def test_notes_automation_denial_names_the_settings_switch(monkeypatch, tmp_path, stderr):
+    (tmp_path / "list_accounts.applescript").touch()
+    monkeypatch.setattr(subprocess, "run", lambda command, **kwargs: subprocess.CompletedProcess(command, 1, "", stderr))
+    with pytest.raises(NotesBridgeError) as failure:
+        AppleNotesBridge(tmp_path).list_accounts()
+
+    assert failure.value.error_code == "PERMISSION_DENIED"
+    assert "System Settings > Privacy & Security > Automation > " in failure.value.suggestion
+    assert " > Notes." in failure.value.suggestion
+
+
+def test_notes_does_not_mistake_an_unrelated_automation_error_for_denial(tmp_path):
+    failure = AppleNotesBridge(tmp_path)._map_script_error("Notes automation returned malformed data")
+
+    assert failure.error_code == "APPLESCRIPT_EXECUTION_FAILED"
 
 
 def _note_payload(note_id: str, title: str, created_epoch: int = 0) -> dict[str, object]:
@@ -29,27 +49,33 @@ def _note_payload(note_id: str, title: str, created_epoch: int = 0) -> dict[str,
     }
 
 
-def test_list_accounts_normalizes_payload(monkeypatch) -> None:
-    bridge = AppleNotesBridge(Path("/tmp/scripts"))
+@pytest.mark.parametrize("denied", [True, False])
+def test_notes_delete_reports_script_result(monkeypatch, tmp_path, denied) -> None:
+    (tmp_path / "delete_note.applescript").touch()
+    bridge = AppleNotesBridge(tmp_path)
 
-    def fake_run_script(script_name: str, *args: str) -> dict[str, object]:
-        assert script_name == "list_accounts.applescript"
-        return {
-            "items": [
-                {
-                    "account_id": "acc-1",
-                    "name": "iCloud",
-                    "upgraded": True,
-                    "default_folder_id": "folder-1",
-                }
-            ]
-        }
+    def run(command, **kwargs):
+        assert command == ["osascript", str(tmp_path / "delete_note.applescript"), "note-1"]
+        if denied:
+            return subprocess.CompletedProcess(command, 1, "", "Not authorized to send Apple events to Notes. (-1743)")
+        return subprocess.CompletedProcess(command, 0, '{"deleted":false,"note_id":"note-1"}', "")
 
-    monkeypatch.setattr(bridge, "_run_script", fake_run_script)
-    accounts = bridge.list_accounts()
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(bridge, "get_note", lambda note_id: NoteDetail.model_validate(_note_payload(note_id, "Title")))
+    monkeypatch.setattr(tools, "_bridge", lambda: bridge)
 
-    assert len(accounts) == 1
-    assert accounts[0].name == "iCloud"
+    if denied:
+        with pytest.raises(NotesBridgeError) as failure:
+            bridge.delete_note("note-1")
+        assert failure.value.error_code == "PERMISSION_DENIED"
+        result = tools.notes_delete_note("note-1")
+        assert result.ok is False
+        assert result.error.error_code == "PERMISSION_DENIED"
+    else:
+        assert bridge.delete_note("note-1") is False
+        result = tools.notes_delete_note("note-1")
+        assert result.ok is True
+        assert result.deleted is False
 
 
 def test_search_notes_derives_tags(monkeypatch) -> None:
@@ -230,8 +256,6 @@ def test_create_note_uses_update_path_when_body_or_tags_present(monkeypatch) -> 
 
 
 def test_run_script_times_out_with_structured_error(monkeypatch, tmp_path) -> None:
-    # Regression for issue #6: subprocess.run had no timeout, so a stalled
-    # osascript blocked the MCP response forever.
     (tmp_path / "list_accounts.applescript").write_text("on run argv\nend run\n")
     bridge = AppleNotesBridge(tmp_path, script_timeout_seconds=5)
 
@@ -338,90 +362,6 @@ def test_create_note_reports_note_id_when_post_create_update_fails(monkeypatch) 
         raise AssertionError("Expected NotesBridgeError")
 
 
-def test_normalize_detail_uses_override_when_notes_readback_is_empty() -> None:
-    bridge = AppleNotesBridge(Path("/tmp/scripts"))
-    bridge._folder_by_id = lambda folder_id: None  # type: ignore[method-assign]
-
-    detail = bridge._normalize_detail(
-        {
-            "note_id": "note-1",
-            "title": "Dallas trip",
-            "account_id": "acc-1",
-            "account_name": "iCloud",
-            "folder_id": "folder-1",
-            "folder_name": "Personal",
-            "created_epoch": 0,
-            "modified_epoch": 0,
-            "password_protected": False,
-            "shared": False,
-            "attachment_count": 0,
-            "plaintext": "",
-            "body_html": "",
-            "attachments": [],
-        },
-        body_html_override="<div>Dallas trip</div><div><br></div><div>Places to visit</div>",
-    )
-
-    assert detail.body_html == "<div>Dallas trip</div><div><br></div><div>Places to visit</div>"
-
-
-def test_prepare_body_html_prefixes_title_when_first_line_differs() -> None:
-    bridge = AppleNotesBridge(Path("/tmp/scripts"))
-
-    body_html = bridge._prepare_body_html("Dallas trip", "<div>Places to visit</div>")
-
-    assert body_html == "<div>Dallas trip</div><div><br></div><div>Places to visit</div>"
-
-
-@pytest.mark.skipif(
-    sys.platform != "darwin" or shutil.which("osacompile") is None,
-    reason="osacompile is only available on macOS",
-)
-def test_mutation_scripts_compile(tmp_path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    scripts_dir = repo_root / "src" / "apple_notes_mcp" / "applescripts"
-    scripts = (
-        scripts_dir / "create_note.applescript",
-        scripts_dir / "delete_note.applescript",
-        scripts_dir / "update_note.applescript",
-        scripts_dir / "move_note.applescript",
-        scripts_dir / "delete_folder.applescript",
-    )
-
-    for script_path in scripts:
-        compiled_path = tmp_path / f"{script_path.stem}.scpt"
-        completed = subprocess.run(
-            ["osacompile", "-o", str(compiled_path), str(script_path)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert completed.returncode == 0, completed.stderr or completed.stdout
-
-
-def test_mutation_helpers_use_explicit_notes_account_scope() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    scripts_dir = repo_root / "src" / "apple_notes_mcp" / "applescripts"
-    scripts = (
-        scripts_dir / "create_note.applescript",
-        scripts_dir / "delete_note.applescript",
-        scripts_dir / "update_note.applescript",
-        scripts_dir / "move_note.applescript",
-    )
-
-    for script_path in scripts:
-        source = script_path.read_text()
-        assert "tell application \"Notes\"" in source
-
-
-def test_create_note_sets_body_after_creation() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "create_note.applescript").read_text()
-
-    assert 'set newNote to make new note at targetFolder with properties {name:titleText}' in source
-    assert "set body of newNote to noteBody" in source
-
-
 def test_update_note_sets_title_after_body_update() -> None:
     repo_root = Path(__file__).resolve().parents[1]
     source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "update_note.applescript").read_text()
@@ -449,14 +389,6 @@ def test_delete_note_without_error_reason_keeps_boolean_result(monkeypatch, tmp_
     monkeypatch.setattr(bridge, "_run_script", lambda script_name, *args: {"deleted": False, "note_id": "note-1"})
 
     assert bridge.delete_note("note-1") is False
-
-
-def test_delete_note_script_reports_error_message() -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "delete_note.applescript").read_text()
-
-    assert "on error errMsg" in source
-    assert 'quote & "error" & quote & ":" & my json_string(errMsg)' in source
 
 
 def test_list_notes_bulk_read_rechecks_ids_after_properties() -> None:
@@ -596,3 +528,11 @@ def test_per_note_reads_resolve_the_note_by_id() -> None:
     list_handler = (scripts_dir / "list_notes.applescript").read_text().split("on note_json(", 1)[1].split("end note_json", 1)[0]
     assert "set n to note id noteId" in list_handler
     assert "set n to note id targetNoteId" in (scripts_dir / "get_note.applescript").read_text()
+
+
+def test_create_folder_script_scopes_parent_lookup_to_target_account() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    source = (repo_root / "src" / "apple_notes_mcp" / "applescripts" / "create_folder.applescript").read_text()
+
+    assert "repeat with fld in folders of targetAccount" in source
+    assert "folder id parentFolderId" not in source

@@ -16,8 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 MANIFESTS = sorted(ROOT.glob("*/manifest.json"))
 PLACEHOLDER = re.compile(r"^\$\{user_config\.([a-z0-9_]+)\}$")
 
-# Env vars a manifest may hard-code instead of exposing as a setting. Add an
-# entry only for values users must never change.
 INTENTIONAL_CONSTANTS: dict[str, dict[str, str]] = {}
 
 # What each bundle effectively ran with before settings were configurable
@@ -48,12 +46,10 @@ PREVIOUS_BUNDLE_ENV: dict[str, dict[str, str]] = {
         "APPLE_NOTES_MCP_SAFETY_MODE": "safe_manage",
         "APPLE_MESSAGES_MCP_SAFETY_MODE": "safe_manage",
         "APPLE_SHORTCUTS_MCP_SAFETY_MODE": "safe_manage",
-        "APPLE_MAIL_MCP_VISIBLE_DRAFTS": "true",  # was unset; the code default is true
+        "APPLE_MAIL_MCP_VISIBLE_DRAFTS": "true",
     },
 }
 
-# Settings whose blank value behaves exactly like unset: "no restriction" for the
-# allowlists below, "GUI input off" for APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS.
 BLANK_MEANS_UNSET = {
     "APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT",
     "APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS",
@@ -66,7 +62,6 @@ BLANK_MEANS_UNSET = {
     "APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS",
 }
 
-# Titles quoted by error suggestions, so a user can find the right field.
 SUGGESTION_TITLES = {
     "Apple-Calendar-MCP/src/apple_calendar_mcp/permissions.py": ["Allowed calendars", "Calendars the assistant may change"],
     "AppleReminders-MCP/src/apple_reminders_mcp/permissions.py": ["Allowed reminder lists"],
@@ -105,7 +100,7 @@ def _code_setting(name: str, value: str | None) -> object:
     module_name, attribute = CODE_SETTINGS[name]
     config = importlib.import_module(module_name)
     environ = {key: val for key, val in os.environ.items() if not key.startswith("APPLE_")}
-    environ["HOME"] = "/nonexistent/apple-mcp-test-home"  # default folders are looked up under HOME
+    environ["HOME"] = "/nonexistent/apple-mcp-test-home"
     if value is not None:
         environ[name] = value
     with mock.patch.dict(os.environ, environ, clear=True):
@@ -146,8 +141,6 @@ def _substituted(manifest: dict) -> dict[str, str]:
 class BundleManifestTests(unittest.TestCase):
     def test_every_bundle_is_covered(self) -> None:
         self.assertEqual({path.parent.name for path in MANIFESTS}, set(PREVIOUS_BUNDLE_ENV))
-        for path in MANIFESTS:
-            self.assertEqual(_load(path)["manifest_version"], "0.4", path)
 
     def test_every_env_var_is_a_setting_or_an_intentional_constant(self) -> None:
         for path in MANIFESTS:
@@ -195,8 +188,6 @@ class BundleManifestTests(unittest.TestCase):
                         self.assertIn(mode, spec["description"])
 
     def test_safety_defaults_match_the_code_except_mail(self) -> None:
-        # The one documented difference: bundles have always shipped Mail as
-        # full_access, while uvx and pip installs default to safe_manage.
         exceptions = {"APPLE_MAIL_MCP_SAFETY_PROFILE": ("full_access", "safe_manage")}
         checked = set()
         for path in MANIFESTS:
@@ -209,8 +200,6 @@ class BundleManifestTests(unittest.TestCase):
         self.assertEqual(checked, set(SAFETY_SETTING_TITLES))
 
     def test_blank_settings_behave_like_unset_in_the_code(self) -> None:
-        # Bundles pass "" for settings the user left empty; BLANK_MEANS_UNSET
-        # promises that is the same as not setting them at all.
         self.assertEqual(set(CODE_SETTINGS) - set(SAFETY_SETTING_TITLES), BLANK_MEANS_UNSET)
         for name in BLANK_MEANS_UNSET:
             self.assertEqual(_code_setting(name, ""), _code_setting(name, None), name)

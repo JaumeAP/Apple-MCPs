@@ -107,7 +107,6 @@ def test_safe_readonly_runs_nothing(monkeypatch) -> None:
 
 @pytest.mark.parametrize("mode", ["safe_manage", "full_access"])
 def test_safe_manage_runs_any_shortcut(monkeypatch, mode) -> None:
-    # Documented: safe_manage may run shortcuts; there is no shortcut allowlist.
     _configure(monkeypatch, mode)
     bridge, _ = _sweep(monkeypatch)
     assert bridge.calls == ["run_shortcut"]
@@ -143,9 +142,8 @@ OUTPUT_ESCAPES = {
 
 
 @pytest.mark.parametrize("escape", sorted(OUTPUT_ESCAPES))
-@pytest.mark.parametrize("setting", ["APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS", "APPLE_FILES_MCP_ALLOWED_ROOTS"])
-def test_output_outside_the_allowed_folders_is_refused_before_the_cli(monkeypatch, cli, setting, escape) -> None:
-    _configure(monkeypatch, "full_access", **{setting: str(cli["root"])})
+def test_output_outside_the_allowed_folders_is_refused_before_the_cli(monkeypatch, cli, escape) -> None:
+    _configure(monkeypatch, "full_access", APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS=str(cli["root"]))
 
     result = tools.shortcuts_run_shortcut("Export", output_path=OUTPUT_ESCAPES[escape](cli["root"], cli["private"]))
 

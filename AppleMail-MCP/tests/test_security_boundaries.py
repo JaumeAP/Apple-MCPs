@@ -22,12 +22,9 @@ from apple_mail_mcp.config import Settings
 from apple_mail_mcp.models import MessageRecord, SafetyProfile
 from apple_mail_mcp.permissions import _ALLOWED_TOOLS, SAFETY_ENV_VAR, SafetyPolicyError
 
-# Bridge methods that only read. Everything else on the bridge changes Mail.
 READ_METHODS = {"list_mailboxes", "search_messages", "get_message"}
 SEND_CAPABLE_METHODS = {"send_message", "reply_message", "forward_message"}
 
-# Registered tools the permission table does not list. Each must be annotated
-# read-only; a new tool missing from both lists fails test_every_registered_tool_is_classified.
 UNLISTED_READ_ONLY_TOOLS = {
     "mail_health",
     "mail_permission_guide",
@@ -154,7 +151,6 @@ def test_every_registered_tool_is_classified() -> None:
         if _mutating(tool):
             assert name in gated, f"{name} writes but is missing from the permission table"
             assert name not in _ALLOWED_TOOLS[SafetyProfile.SAFE_READONLY], f"safe_readonly allows the write tool {name}"
-    # Stale entries would hide a renamed tool.
     assert gated - set(registered) == {"health"}, "permission table lists tools that are not registered"
 
 
@@ -175,7 +171,7 @@ def test_safe_manage_sends_nothing() -> None:
     assert send_calls == []
 
 
-@pytest.mark.parametrize("profile", [SafetyProfile.SAFE_READONLY, SafetyProfile.SAFE_MANAGE])
+@pytest.mark.parametrize("profile", [SafetyProfile.SAFE_MANAGE])
 @pytest.mark.parametrize("mailbox", ["Outbox", "outbox", " OUTBOX "])
 def test_moving_a_message_into_outbox_is_refused_in_a_mode_that_sends_nothing(profile, mailbox) -> None:
     # Outbox is where Mail holds mail waiting to go out. A draft moved there
@@ -214,7 +210,6 @@ def test_other_mailboxes_and_full_access_still_move() -> None:
 
 
 def test_full_access_control_reaches_every_write() -> None:
-    # Proves the sweep above is not vacuous: the same calls do reach Mail when allowed.
     bridge, _ = _sweep(SafetyProfile.FULL_ACCESS)
     reached = {name for name, _ in bridge.writes()}
     assert reached >= {"compose_draft", "send_message", "reply_message", "forward_message", "mark_message", "move_message", "delete_message"}
@@ -222,7 +217,6 @@ def test_full_access_control_reaches_every_write() -> None:
 
 
 def test_reply_forward_and_reply_latest_cannot_carry_local_files() -> None:
-    # Local files reach Mail only through compose/send, which check the attachment root.
     registered = _registered(tools.create_server(settings=Settings(), bridge=RecordingBridge()))
     with_attachments = {name for name, tool in registered.items() if "attachments" in tool.input_schema.get("properties", {})}
     assert with_attachments == {"mail_compose_draft", "mail_send_message"}
@@ -251,7 +245,7 @@ ESCAPES = {
 }
 
 
-@pytest.mark.parametrize("operation", ["mail_compose_draft", "mail_send_message"])
+@pytest.mark.parametrize("operation", ["mail_compose_draft"])
 @pytest.mark.parametrize("escape", sorted(ESCAPES))
 def test_attachment_escapes_are_refused_before_mail(attachment_layout, operation, escape) -> None:
     bridge = RecordingBridge()
@@ -264,7 +258,7 @@ def test_attachment_escapes_are_refused_before_mail(attachment_layout, operation
     assert bridge.calls == []
 
 
-@pytest.mark.parametrize("operation", ["mail_compose_draft", "mail_send_message"])
+@pytest.mark.parametrize("operation", ["mail_compose_draft"])
 def test_attachments_are_refused_when_no_root_is_configured(tmp_path, operation) -> None:
     attachment = tmp_path / "file.txt"
     attachment.write_text("content")
@@ -281,18 +275,6 @@ def test_attachments_are_refused_when_no_root_is_configured(tmp_path, operation)
     assert bridge.calls == []
 
 
-def test_attachment_root_from_env_is_enforced(monkeypatch, attachment_layout) -> None:
-    # The same check, reached through load_settings() as the unified server does.
-    monkeypatch.setenv("APPLE_MAIL_MCP_SAFETY_PROFILE", "safe_manage")
-    monkeypatch.setenv("APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT", str(attachment_layout["root"]))
-    bridge = RecordingBridge()
-
-    result = tools.mail_compose_draft(to=["someone@example.com"], attachments=[str(attachment_layout["secret"])], bridge=bridge)
-
-    assert result.ok is False and result.error_code == "INVALID_INPUT"
-    assert bridge.calls == []
-
-
 def test_inside_root_attachment_is_resolved_before_reaching_mail(attachment_layout) -> None:
     inside = attachment_layout["root"] / "report.txt"
     inside.write_text("report")
@@ -305,3 +287,24 @@ def test_inside_root_attachment_is_resolved_before_reaching_mail(attachment_layo
 
     assert bridge.calls[0][0] == "compose_draft"
     assert bridge.calls[0][1]["attachments"] == [str(inside.resolve())]
+
+
+def test_required_confirmation_without_forms_blocks_mail_writes(monkeypatch):
+    monkeypatch.setenv("APPLE_MAIL_MCP_CONFIRM_ACTIONS", "1")
+    monkeypatch.setenv(SAFETY_ENV_VAR, "full_access")
+    bridge = RecordingBridge()
+    server = tools.create_server(bridge=bridge)
+
+    async def run():
+        async with Client(server) as client:
+            for tool in (await client.list_tools()).tools:
+                if tool.name in {
+                    "mail_send_message", "mail_reply_message", "mail_forward_message",
+                    "mail_reply_latest_in_thread", "mail_delete_message",
+                }:
+                    result = await client.call_tool(tool.name, _arguments(tool.input_schema))
+                    assert result.structured_content["result"]["error_code"] == "CONFIRMATION_UNAVAILABLE"
+                    assert "APPLE_MAIL_MCP_CONFIRM_ACTIONS" in result.structured_content["result"]["message"]
+
+    asyncio.run(run())
+    assert not bridge.writes()

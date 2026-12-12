@@ -3,8 +3,6 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
-# Preferred path: uv workspace sync (creates $ROOT_DIR/.venv with every server
-# and its console script installed).
 if command -v uv >/dev/null 2>&1; then
   (cd "$ROOT_DIR" && uv sync --all-packages)
   cat <<EOF
@@ -20,7 +18,6 @@ EOF
   exit 0
 fi
 
-# Legacy fallback: plain venv + pip, dependency order matters.
 VENV_DIR="${1:-$ROOT_DIR/.venv}"
 PYTHON_BIN="${APPLE_MCP_PYTHON:-python3}"
 if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null; then
@@ -46,9 +43,11 @@ PACKAGES=(
 "$PYTHON_BIN" -m venv "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --quiet --upgrade pip setuptools wheel
 
+editable_packages=()
 for package in "${PACKAGES[@]}"; do
-  "$VENV_DIR/bin/pip" install --quiet --editable "$ROOT_DIR/$package"
+  editable_packages+=(--editable "$ROOT_DIR/$package")
 done
+"$VENV_DIR/bin/pip" install --quiet "${editable_packages[@]}"
 
 cat <<EOF
 Installed Apple MCP packages into:

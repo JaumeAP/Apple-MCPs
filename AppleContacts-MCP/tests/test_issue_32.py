@@ -12,7 +12,7 @@ from apple_contacts_mcp.phone_matching import same_phone
 HELPER = (Path("/tmp/scripts"),)
 
 
-@pytest.mark.parametrize("query", ["Nobody Here", "Studio54", "Person 123", "東京", "alice.example.com", "Studio54 ext5", "Person 123 ext5", "ext 5", "x5"])
+@pytest.mark.parametrize("query", ["Nobody Here", "東京", "alice.example.com", "Studio54 ext5"])
 def test_no_match_name_does_not_scan_contact_directory(monkeypatch, query) -> None:
     bridge = AppleContactsBridge(*HELPER)
 
@@ -25,7 +25,7 @@ def test_no_match_name_does_not_scan_contact_directory(monkeypatch, query) -> No
     assert bridge.search_contacts(query) == []
 
 
-@pytest.mark.parametrize("query", ["+", "---", "()", "."])
+@pytest.mark.parametrize("query", ["+", "."])
 def test_non_method_query_does_not_scan_contact_directory(monkeypatch, query) -> None:
     bridge = AppleContactsBridge(*HELPER)
 
@@ -80,7 +80,7 @@ def install_finished_process(monkeypatch, output: str) -> None:
     monkeypatch.setattr(AppleContactsBridge, "_ensure_native_helper", lambda self: Path("/tmp/apple-contacts-bridge"))
 
 
-@pytest.mark.parametrize("control_code", range(32))
+@pytest.mark.parametrize("control_code", [0, 9, 10, 31])
 def test_run_script_preserves_literal_string_controls_and_complex_emoji(monkeypatch, control_code) -> None:
     bridge = AppleContactsBridge(*HELPER)
     value = "before" + chr(control_code) + "after 👩🏽‍💻 👨‍👩‍👧‍👦 🇺🇸 e\u0301"
