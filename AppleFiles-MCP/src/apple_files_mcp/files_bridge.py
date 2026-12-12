@@ -18,7 +18,15 @@ from typing import Literal
 
 from apple_files_mcp.config import load_settings
 from apple_files_mcp.models import FileEntry, SkippedRoot
+from apple_files_mcp.permissions import SAFETY_ENV_VAR
 from apple_mcp_common.atomic import rename_without_replacement
+from apple_mcp_common.safety import safety_block_suggestion
+
+_LAUNCHABLE_SUFFIXES = {
+    "bundles": {".app", ".workflow", ".action", ".pkg", ".mpkg", ".osax", ".prefpane", ".scptd"},
+    "files": {".command", ".tool", ".terminal", ".jar", ".inetloc", ".fileloc", ".shortcut", ".scpt", ".applescript"},
+    "executable_scripts": {"", ".sh", ".zsh", ".bash", ".csh", ".fish", ".py", ".rb", ".pl", ".js"},
+}
 
 
 @dataclass(frozen=True)
@@ -38,20 +46,6 @@ class FilesBridge:
     _ICLOUD_SUFFIX = Path("Library/Mobile Documents/com~apple~CloudDocs")
     _MAX_READ_BYTES = 1_000_000
     _MAX_WRITE_BYTES = 10_000_000
-    # Executables, installers and documents that redirect `open` to another target.
-    _UNSAFE_OPEN_SUFFIXES = frozenset(
-        {
-            ".app", ".command", ".tool", ".terminal", ".term", ".sh", ".workflow", ".action", ".osax",
-            ".scpt", ".scptd", ".applescript", ".pkg", ".mpkg", ".prefpane", ".shortcut",
-            ".webloc", ".fileloc", ".inetloc", ".url", ".jar", ".class", ".jnlp", ".afploc", ".atloc", ".ftploc",
-            ".mailloc", ".newsloc", ".nfsloc", ".smbloc", ".vncloc",
-        }
-    )
-    # Scripts that a default handler (Python Launcher and the like) may run: refused
-    # whatever their execute bit.
-    _SCRIPT_SUFFIXES = frozenset(
-        {".py", ".pyc", ".pyw", ".pl", ".rb", ".zsh", ".bash", ".csh", ".tcsh", ".ksh", ".fish", ".php", ".js", ".tcl", ".lua"}
-    )
 
     def __init__(self, allowed_roots: tuple[Path, ...]) -> None:
         self.allowed_roots = tuple(path.expanduser().resolve(strict=False) for path in allowed_roots)
@@ -283,30 +277,23 @@ class FilesBridge:
 
     def open_path(self, path: str) -> str:
         target = self._ensure_allowed(path)
-        # Refused in every mode, full_access included (stricter than upstream, which only
-        # refuses launchable files in safe_manage).
-        if target.suffix.lower() in self._UNSAFE_OPEN_SUFFIXES | self._SCRIPT_SUFFIXES:
-            raise FilesBridgeError(
-                "UNSAFE_OPEN_TARGET",
-                f"Refusing to open an executable, installer or link document: {target}",
-                "Use files_reveal_in_finder and open it yourself if you trust it.",
-            )
-        if target.is_file():
+        if load_settings().safety_mode != "full_access":
+            suffix = target.suffix.lower()
             try:
-                with target.open("rb") as handle:
-                    is_alias = handle.read(12) == b"book\0\0\0\0mark"
+                mode = target.stat().st_mode
             except OSError as exc:
-                raise FilesBridgeError("READ_FAILED", f"Could not read {target}: {exc.strerror}", "Check the file permissions.") from exc
-            # Any executable file is refused, whatever its type: a +x file with a
-            # known suffix (.class, .exe) can still reach a handler that runs it.
-            # Photos copied from exFAT are often +x too; reveal them in Finder instead.
-            if is_alias or os.access(target, os.X_OK):
+                raise FilesBridgeError("COMMAND_FAILED", f"Could not inspect path before opening: {path}", "Check the path and retry.") from exc
+            if (
+                suffix in _LAUNCHABLE_SUFFIXES["bundles"]
+                or (not stat.S_ISDIR(mode) and suffix in _LAUNCHABLE_SUFFIXES["files"])
+                or (stat.S_ISREG(mode) and mode & 0o111 and suffix in _LAUNCHABLE_SUFFIXES["executable_scripts"])
+            ):
                 raise FilesBridgeError(
-                    "UNSAFE_OPEN_TARGET",
-                    f"Refusing to open an executable file or Finder alias: {target}",
-                    "Use files_reveal_in_finder and open it yourself if you trust it.",
+                    "OPEN_REQUIRES_FULL_ACCESS",
+                    f"Opening {path} requires full access because this kind of file runs when opened.",
+                    "Use files_reveal_in_finder to show it. " + safety_block_suggestion(SAFETY_ENV_VAR, "full_access"),
                 )
-        self._run("open", "--", str(target))
+        self._run("open", str(target))
         return str(target)
 
     def reveal_in_finder(self, path: str) -> str:

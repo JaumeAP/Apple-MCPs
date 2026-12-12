@@ -279,6 +279,7 @@ def _bridge_timing_out_on(monkeypatch, *timing_out: str) -> AppleMailBridge:
 
 
 FULL_ACCESS = Settings(safety_profile=SafetyProfile.FULL_ACCESS)
+SAFE_MANAGE = Settings(safety_profile=SafetyProfile.SAFE_MANAGE)
 
 
 @pytest.fixture
@@ -380,14 +381,12 @@ def test_reply_latest_sends_to_someone_copied_on_the_message(thread_bridge) -> N
     assert replied_to == ["43"]
 
 
-def test_reply_latest_is_refused_in_safe_manage_and_reaches_no_message(thread_bridge) -> None:
-    # The fork refuses replies below full_access instead of saving a draft.
+def test_reply_latest_still_drafts_for_review_when_nothing_is_sent(thread_bridge) -> None:
     bridge, replied_to = thread_bridge("Wednesday, January 7, 2026 at 9:00:00 AM", "1767776400", NEWER_FROM_A_STRANGER)
 
-    result = mail_reply_latest_in_thread(MESSAGE_ID, "Thanks", bridge=bridge, settings=Settings(safety_profile=SafetyProfile.SAFE_MANAGE))
+    mail_reply_latest_in_thread(MESSAGE_ID, "Thanks", bridge=bridge, settings=SAFE_MANAGE)
 
-    assert replied_to == []
-    assert result.error_code == "SAFETY_POLICY_BLOCK"
+    assert replied_to == ["43"]
 
 
 def test_reply_latest_sends_nothing_when_the_thread_search_fails(thread_bridge, monkeypatch) -> None:
@@ -486,6 +485,12 @@ NON_SEND_PATHS = [
         lambda bridge: mail_compose_draft(["x@example.com"], subject="Hi", bridge=bridge, settings=FULL_ACCESS),
         "DRAFT_CREATE_FAILED",
         id="draft",
+    ),
+    pytest.param(
+        "forward_message.applescript",
+        lambda bridge: mail_forward_message(MESSAGE_ID, ["x@example.com"], bridge=bridge, settings=SAFE_MANAGE),
+        "FORWARD_FAILED",
+        id="forward-draft",
     ),
     pytest.param(
         "get_message.applescript",

@@ -319,8 +319,6 @@ def mail_reply_message_tool(
 ) -> ReplyRecord:
     ensure_tool_allowed(settings.safety_profile, "mail_reply_message")
     normalized_from = validate_sender_account(from_account)
-    # The permission table already refuses this below full_access; `send` stays
-    # tied to the mode so a wider table could still only save a draft.
     send = settings.safety_profile == SafetyProfile.FULL_ACCESS
     approved: dict[str, list[str]] = {}
     if send and confirmation_required(CONFIRMATION_ENV_VAR, settings.confirm_actions):
@@ -366,7 +364,6 @@ def mail_forward_message_tool(
     ensure_tool_allowed(settings.safety_profile, "mail_forward_message")
     normalized_to = validate_recipients(to, field_name="to")
     normalized_from = validate_sender_account(from_account)
-    # Refused below full_access by the permission table, as for replies.
     send = settings.safety_profile == SafetyProfile.FULL_ACCESS
     if send and confirmation_required(CONFIRMATION_ENV_VAR, settings.confirm_actions):
         original = bridge.get_message(message_id)
@@ -1173,7 +1170,7 @@ def create_server(settings: Settings | None = None, bridge: AppleMailBridge | No
     @mcp.tool(
         name="mail_reply_message",
         title="Reply to Message",
-        description="Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
+        description="Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
         annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=True),
         structured_output=True,
     )
@@ -1195,7 +1192,7 @@ def create_server(settings: Settings | None = None, bridge: AppleMailBridge | No
     @mcp.tool(
         name="mail_forward_message",
         title="Forward Message",
-        description="Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access; a true `sent` means Mail accepted the forward for sending without confirming delivery.",
+        description="Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. In full_access, a true `sent` means Mail accepted the forward for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
         annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=True),
         structured_output=True,
     )
@@ -1271,7 +1268,7 @@ def create_server(settings: Settings | None = None, bridge: AppleMailBridge | No
     @mcp.tool(
         name="mail_reply_latest_in_thread",
         title="Reply To Latest In Thread",
-        description="Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
+        description="Find the latest related message in the same mailbox thread and reply to that message. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
         annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=True),
         structured_output=True,
     )

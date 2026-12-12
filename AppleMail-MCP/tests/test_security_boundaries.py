@@ -167,8 +167,8 @@ def test_safe_manage_sends_nothing() -> None:
     names = [name for name, _ in bridge.writes()]
     assert "send_message" not in names
     send_calls = [(name, kwargs) for name, kwargs in bridge.calls if name in {"reply_message", "forward_message"}]
-    # Replies and forwards are refused before they reach Mail, drafts included.
-    assert send_calls == []
+    assert len(send_calls) == 3, send_calls
+    assert all(kwargs["send"] is False for _, kwargs in send_calls), send_calls
 
 
 @pytest.mark.parametrize("profile", [SafetyProfile.SAFE_MANAGE])

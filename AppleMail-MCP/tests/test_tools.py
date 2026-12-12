@@ -358,17 +358,62 @@ def test_attachment_separator_cannot_inject_another_path(operation, through_syml
         )
 
 
-def test_safe_manage_blocks_everything_that_sends() -> None:
-    from apple_mail_mcp.permissions import SafetyPolicyError
+def test_forward_sends_only_in_full_access() -> None:
+    bridge = FakeBridge()
+    full = mail_forward_message_tool(bridge, Settings(safety_profile=SafetyProfile.FULL_ACCESS), message_id="id-1", to=["x@example.com"])
+    assert bridge.forward_send is True
+    assert full.sent is True and full.draft is False and full.note is None
 
-    settings = Settings(safety_profile=SafetyProfile.SAFE_MANAGE)
+    manage = mail_forward_message_tool(bridge, Settings(safety_profile=SafetyProfile.SAFE_MANAGE), message_id="id-1", to=["x@example.com"])
+    assert bridge.forward_send is False
+    assert manage.sent is False and manage.draft is True
+    assert "NOT sent" in manage.note
+    assert "APPLE_MAIL_MCP_SAFETY_PROFILE=full_access" in manage.note
+
+
+def test_reply_sends_only_in_full_access() -> None:
+    bridge = FakeBridge()
+    full = mail_reply_message_tool(bridge, Settings(safety_profile=SafetyProfile.FULL_ACCESS), message_id="id-1", body="Hi")
+    assert bridge.reply_send is True
+    assert full.sent is True and full.draft is False and full.note is None
+
+    manage = Settings(safety_profile=SafetyProfile.SAFE_MANAGE)
     for call in (
-        lambda: mail_reply_message_tool(FakeBridge(), settings, message_id="id-1", body="x"),
-        lambda: mail_forward_message_tool(FakeBridge(), settings, message_id="id-1", to=["a@example.com"]),
-        lambda: mail_reply_latest_in_thread_tool(FakeBridge(), settings, message_id="id-1", body="x"),
+        lambda: mail_reply_message_tool(bridge, manage, message_id="id-1", body="Hi", reply_all=True),
+        lambda: mail_reply_latest_in_thread_tool(bridge, manage, message_id="id-1", body="Hi"),
     ):
-        with pytest.raises(SafetyPolicyError):
-            call()
+        bridge.reply_send = None
+        reply = call()
+        assert bridge.reply_send is False
+        assert reply.sent is False and reply.draft is True
+        assert "NOT sent" in reply.note
+        assert "APPLE_MAIL_MCP_SAFETY_PROFILE=full_access" in reply.note
+
+
+@pytest.mark.parametrize(
+    ("visible_drafts", "hide_fails", "hidden"),
+    [(True, False, False), (False, False, True), (False, True, False)],
+    ids=["shown", "hidden", "asked-to-hide-but-still-open"],
+)
+def test_draft_replies_and_forwards_follow_the_visible_drafts_setting(visible_drafts, hide_fails, hidden) -> None:
+    # Issue #103: on a Mac nobody watches, draft windows pile up, so the
+    # setting must reach replies and forwards too. The note says where the
+    # user finds the draft, so it follows what Mail reported: a draft Mail
+    # could not save or hide is still on screen, whatever the setting says.
+    bridge = FakeBridge()
+    bridge.hide_fails = hide_fails
+    settings = Settings(safety_profile=SafetyProfile.SAFE_MANAGE, visible_drafts=visible_drafts)
+
+    reply = mail_reply_message_tool(bridge, settings, message_id="id-1", body="Hi")
+    forward = mail_forward_message_tool(bridge, settings, message_id="id-1", to=["x@example.com"])
+
+    assert bridge.reply_visible is visible_drafts
+    assert bridge.forward_visible is visible_drafts
+    for result in (reply, forward):
+        assert result.visible is not hidden
+        assert "NOT sent" in result.note
+        assert ("Drafts mailbox" in result.note) is hidden
+        assert ("APPLE_MAIL_MCP_VISIBLE_DRAFTS" in result.note) is hidden
 
 
 def test_get_thread_without_subject_is_only_the_anchor() -> None:

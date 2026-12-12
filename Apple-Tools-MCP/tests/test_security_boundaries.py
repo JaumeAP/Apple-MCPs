@@ -428,8 +428,8 @@ def test_safe_manage_sends_no_mail_through_any_tool(sandbox) -> None:
 
     mail_calls = [(method, kwargs) for domain, method, kwargs in sandbox["log"] if domain == "mail"]
     assert "send_message" not in [method for method, _ in mail_calls]
-    # Replies and forwards are refused before they reach Mail, drafts included.
-    assert [method for method, _ in mail_calls if method in {"reply_message", "forward_message"}] == []
+    drafted = [kwargs for method, kwargs in mail_calls if method in {"reply_message", "forward_message"}]
+    assert len(drafted) == 3 and all(kwargs["send"] is False for kwargs in drafted), drafted
     assert result.ok is False and "APPLE_MAIL_MCP_SAFETY_PROFILE" in result.error.message
 
 

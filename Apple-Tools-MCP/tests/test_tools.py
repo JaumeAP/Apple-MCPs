@@ -1490,6 +1490,33 @@ def test_undo_reports_success_when_history_cannot_be_updated(monkeypatch, stub_w
 @pytest.mark.parametrize(
     "call",
     [
+        pytest.param(lambda message_id: tools.mail_reply_message(message_id, "Thanks"), id="mail_reply_message"),
+        pytest.param(lambda message_id: tools.mail_forward_message(message_id, ["x@example.com"]), id="mail_forward_message"),
+        pytest.param(lambda message_id: tools.mail_reply_latest_in_thread(message_id, "Thanks"), id="mail_reply_latest_in_thread"),
+    ],
+)
+def test_hidden_reply_or_forward_to_a_drafts_message_is_refused_without_reaching_mail(monkeypatch, call) -> None:
+    # Apple-MCPs issue #110. The unified server calls the Mail package's
+    # tools, so it must hand back the same refusal and start no script.
+    from apple_mail_mcp import mail_bridge
+    from apple_mail_mcp.mail_bridge import encode_message_id
+
+    monkeypatch.setenv("APPLE_MAIL_MCP_SAFETY_PROFILE", "safe_manage")
+    monkeypatch.setenv("APPLE_MAIL_MCP_VISIBLE_DRAFTS", "false")
+    started: list[list[str]] = []
+    monkeypatch.setattr(mail_bridge, "run", lambda command, **kwargs: started.append(command) or pytest.fail("Mail must not be reached"))
+
+    result = call(encode_message_id("iCloud", "Drafts", "42"))
+
+    assert started == []
+    assert result.ok is False
+    assert result.error_code == "DRAFT_SOURCE_UNSUPPORTED"
+    assert "mail_compose_draft" in result.suggestion
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
         pytest.param(lambda: tools.mail_search_messages("invoice", limit="many"), id="mail_search_messages"),
         pytest.param(lambda: tools.mail_get_thread("id-1", limit="many"), id="mail_get_thread"),
         pytest.param(lambda: tools.mail_reply_latest_in_thread("id-1", "Thanks", limit="many"), id="mail_reply_latest_in_thread"),

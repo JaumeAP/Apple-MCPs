@@ -324,7 +324,7 @@ def files_recent_files(limit: Annotated[int, Field(description="Maximum number o
 
 @mcp.tool(
     title="Open Path",
-    description="Open a file or folder in the default app. Requires safe_manage or full_access. Refuses executables, installers, scripts, link documents and Finder aliases in every mode.",
+    description="Open a file or folder in the default app. Requires safe_manage or full_access. Opening launchable files requires full_access.",
     annotations=ToolAnnotations(destructive_hint=False, idempotent_hint=False, open_world_hint=True),
     structured_output=True,
 )

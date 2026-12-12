@@ -43,11 +43,9 @@ def _allowed_roots() -> tuple[Path, ...]:
     # Attachments are sent only from inside these folders. Only Messages settings
     # count: the Files server's roots never widen what Messages may send.
     # APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS is an os.pathsep list and wins when set.
-    home = Path.home()
-    return (
-        _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS"), os.pathsep)
-        or _parse_roots(os.environ.get(ALLOWED_ROOTS_ENV_VAR), ",")
-        or (home / "Downloads", home / "Desktop", home / "Documents")
+    # With neither set, attachments are off.
+    return _parse_roots(os.environ.get("APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS"), os.pathsep) or _parse_roots(
+        os.environ.get(ALLOWED_ROOTS_ENV_VAR), ","
     )
 
 

@@ -158,13 +158,14 @@ def folders(tmp_path: Path, monkeypatch) -> dict[str, Any]:
     return {"files": files_root, "messages": messages_root, "private": private, "reached": reached}
 
 
-def test_attachment_roots_ignore_the_files_roots(monkeypatch, folders) -> None:
+def test_attachments_are_disabled_by_default_even_when_files_roots_are_set(monkeypatch, folders) -> None:
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]))
 
     shared = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
     private = tools.messages_send_attachment("+15550000000", str(folders["private"] / "secret.txt"))
 
     assert shared.ok is False and shared.error.error_code == "PATH_NOT_ALLOWED"
+    assert "APPLE_MESSAGES_MCP_ALLOWED_ROOTS" in shared.error.message
     assert private.ok is False and private.error.error_code == "PATH_NOT_ALLOWED"
     assert folders["reached"] == []
 
@@ -185,12 +186,12 @@ def test_messages_roots_opt_in_allows_only_configured_messages_folders(monkeypat
     assert folders["reached"] == ["outgoing_transfers"]
 
 
-def test_blank_messages_roots_fall_back_to_the_default_folders(monkeypatch, folders) -> None:
+def test_blank_messages_roots_keep_attachments_disabled(monkeypatch, folders) -> None:
     # Claude Desktop bundles pass "" when the setting is left empty.
     _configure(monkeypatch, "full_access", APPLE_FILES_MCP_ALLOWED_ROOTS=str(folders["files"]), APPLE_MESSAGES_MCP_ALLOWED_ROOTS="")
     refused = tools.messages_send_attachment("+15550000000", str(folders["files"] / "shared.txt"))
     assert refused.ok is False and refused.error.error_code == "PATH_NOT_ALLOWED"
-    assert load_settings().allowed_roots == tuple(Path.home() / name for name in ("Downloads", "Desktop", "Documents"))
+    assert load_settings().allowed_roots == ()
     assert folders["reached"] == []
 
 

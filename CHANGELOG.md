@@ -11,9 +11,18 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - Merged upstream `main` up to c9ad844 (1.1.10, 1.1.11 and the unreleased scope
   and confirmation enforcement). Where the fork and upstream differ the fork
   stays stricter: HTTP accepts only `127.0.0.1`, `::1` and `localhost` (with the
-  new bearer authentication on top), Messages attachment folders default to
-  Downloads, Desktop and Documents, Contacts uses the Contacts framework helper,
-  and Mail `safe_manage` refuses replies and forwards.
+  new bearer authentication on top) and Contacts uses the Contacts framework helper.
+- Mail `safe_manage` again saves replies and forwards as drafts, as upstream
+  does, including `mail_reply_latest_in_thread`, with upstream's refusal
+  (`DRAFT_SOURCE_UNSUPPORTED`) of a hidden reply to a message in Drafts. In
+  `full_access` they are sent. This reverts the fork's refusal of 1.1.9-jap.1.
+  The fork keeps reporting a send that Mail refuses as not sent.
+- Messages: attachments are off by default, as upstream. With neither
+  `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` nor
+  `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` set, `messages_send_attachment` returns
+  `PATH_NOT_ALLOWED`. The fork's `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS`
+  (an `os.pathsep` list) stays and wins when set. This reverts the Downloads,
+  Desktop and Documents default of 1.1.9-jap.1.
 
 ### Upgrade notes
 
@@ -42,7 +51,8 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 ### Changed
 
 - Merged upstream 1.1.9. The fork stays stricter where both differ: in Mail
-  `safe_manage` refuses replies and forwards (upstream saves them as drafts), a
+  `safe_manage` refuses replies and forwards (upstream saves them as drafts;
+  reverted in the next sync), a
   send that Mail refuses is not reported as sent, and Notes, Messages and
   Shortcuts default to `safe_manage`.
 - Common: streamable HTTP still accepts only `127.0.0.1`, `::1` and `localhost`
@@ -50,7 +60,9 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 - Messages: attachment folders are Downloads, Desktop and Documents unless
   `APPLE_MESSAGES_MCP_ALLOWED_ATTACHMENT_ROOTS` or
   `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` is set. Upstream's fallback to
-  `APPLE_FILES_MCP_ALLOWED_ROOTS` is not taken.
+  `APPLE_FILES_MCP_ALLOWED_ROOTS` is not taken. The next upstream sync reverted
+  the default folders: attachments are off again unless one of the two
+  variables is set.
 - Mail: the script timeout defaults to 120 s (was 60 s) and is set with
   `APPLE_MAIL_MCP_SCRIPT_TIMEOUT_SECONDS`.
 - Contacts: a non-empty note is always refused.

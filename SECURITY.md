@@ -30,7 +30,7 @@ A mistyped or blank mode runs as `safe_readonly`, and the health tool reports it
 
 | App | Setting | `safe_readonly` | `safe_manage` adds | `full_access` adds | Default |
 | --- | --- | --- | --- | --- | --- |
-| Mail | `APPLE_MAIL_MCP_SAFETY_PROFILE` | Read and search | Drafts. Mark, move, delete, archive. **No tool sends** | Send new mail, replies and forwards | `safe_manage` with `uvx` or `pip`. `full_access` in the Claude Desktop bundles |
+| Mail | `APPLE_MAIL_MCP_SAFETY_PROFILE` | Read and search | Drafts, including replies and forwards saved as drafts. Mark, move, delete, archive. **No tool sends** | Send new mail. Replies and forwards go out directly | `safe_manage` with `uvx` or `pip`. `full_access` in the Claude Desktop bundles |
 | Messages | `APPLE_MESSAGES_MCP_SAFETY_MODE` | Read history | **Send** messages, replies and files | Nothing more | `safe_manage` |
 | Calendar | `APPLE_CALENDAR_MCP_SAFETY_MODE` | Read | Create, change and delete events | Nothing more | `safe_manage` |
 | Reminders | `APPLE_REMINDERS_MCP_SAFETY_MODE` | Read | Create, change and complete reminders. Create lists | Delete reminders and lists | `safe_manage` |
@@ -75,7 +75,7 @@ Use a client that shows you the form. A client that auto-approves can grant perm
 | --- | --- | --- |
 | `APPLE_FILES_MCP_ALLOWED_ROOTS` | Files tools read and write only inside these folders. An allowed folder itself can't be moved or deleted | Desktop, Documents, Downloads, iCloud Drive |
 | `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` | Mail attaches local files only from this folder. A forward still carries the original message's own attachments | Unset, so local attachments are off |
-| `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` | Messages sends regular files only from these folders, staged privately before handoff | Downloads, Desktop, Documents |
+| `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` | Messages sends regular files only from these folders, staged privately before handoff | Unset, so attachments are off |
 | `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` | The files an agent passes to a shortcut, and the path it asks for output at, must be inside these folders | The Files folders |
 | `APPLE_CALENDAR_MCP_ALLOWED_CALENDARS` | Reads and writes only in these calendars | Unset, so all calendars |
 | `APPLE_CALENDAR_MCP_WRITE_ALLOWED_CALENDARS` | Writes only in these calendars. A write with no resolvable calendar is refused | Unset |

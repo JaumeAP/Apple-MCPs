@@ -450,7 +450,7 @@
         "reply_all: boolean (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
+      "description": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
       "domain": "mail",
       "example_calls": [
         {
@@ -485,10 +485,10 @@
         "optionally",
         "specify",
         "account",
-        "sent"
+        "full"
       ],
       "title": "Reply to Message",
-      "usage_intent": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery."
+      "usage_intent": "Reply to an existing email message. Provide a message_id and body text. Set reply_all=true to reply to all recipients. Optionally specify from_account. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result)."
     },
     {
       "aliases": [
@@ -506,7 +506,7 @@
         "body: string (optional)",
         "from_account: string (optional)"
       ],
-      "description": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access; a true `sent` means Mail accepted the forward for sending without confirming delivery.",
+      "description": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. In full_access, a true `sent` means Mail accepted the forward for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
       "domain": "mail",
       "example_calls": [
         {
@@ -540,11 +540,11 @@
         "text",
         "specify",
         "account",
-        "sent",
-        "immediately"
+        "full",
+        "access"
       ],
       "title": "Forward Message",
-      "usage_intent": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. The forward is sent immediately and needs full_access; a true `sent` means Mail accepted the forward for sending without confirming delivery."
+      "usage_intent": "Forward an existing email message to new recipients. Provide a message_id and the to list. Optionally prepend body text and specify from_account. In full_access, a true `sent` means Mail accepted the forward for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result)."
     },
     {
       "aliases": [
@@ -701,7 +701,7 @@
         "from_account: string (optional)",
         "limit: integer (optional)"
       ],
-      "description": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery.",
+      "description": "Find the latest related message in the same mailbox thread and reply to that message. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result).",
       "domain": "mail",
       "example_calls": [
         {
@@ -730,16 +730,16 @@
         "same",
         "mailbox",
         "that",
-        "sent",
-        "immediately",
-        "needs",
-        "need",
         "full",
         "access",
-        "acces"
+        "acces",
+        "true",
+        "sent",
+        "means",
+        "mean"
       ],
       "title": "Reply To Latest In Thread",
-      "usage_intent": "Find the latest related message in the same mailbox thread and reply to that message. The reply is sent immediately and needs full_access; a true `sent` means Mail accepted the reply for sending without confirming delivery."
+      "usage_intent": "Find the latest related message in the same mailbox thread and reply to that message. In full_access, a true `sent` means Mail accepted the reply for sending without confirming delivery. In safe_manage it is saved as an unsent draft in Mail for the user to review (check `sent` and `note` in the result)."
     },
     {
       "aliases": [

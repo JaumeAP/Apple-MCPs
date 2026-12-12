@@ -95,10 +95,10 @@ claude mcp add --transport stdio --scope user apple-mail -- uvx apple-mcp-mail
 Set the mode with `APPLE_MAIL_MCP_SAFETY_PROFILE`:
 
 - `safe_readonly`, read and search only
-- `safe_manage`, read, create drafts, mark, move, delete, and archive threads; nothing that sends mail (new messages, replies, forwards) is allowed
-- `full_access`, full Mail tool surface in this repo, including sending, replying and forwarding
+- `safe_manage`, read, create drafts, reply and forward as drafts, mark, move, delete, and archive threads; this mode sends no mail. Replies and forwards are saved as unsent drafts in Mail for the user to review; switch to `full_access` to send them directly
+- `full_access`, full Mail tool surface in this repo, including new-message sending
 
-Deleting or archiving does not require switching from `safe_manage` to `full_access`. Replying and forwarding send mail immediately, so they need `full_access`.
+Deleting or archiving does not require switching from `safe_manage` to `full_access`.
 
 Defaults depend on how you installed the server:
 
@@ -119,11 +119,11 @@ Use one address per recipient entry. When Mail cannot identify one account, mail
 
 ## Draft Windows
 
-By default a new draft stays open in a Mail window so you can review it.
+By default a new draft stays open in a Mail window so you can review it. So does a reply or forward that was saved as a draft.
 
-On a Mac nobody watches, those windows pile up. Set `APPLE_MAIL_MCP_VISIBLE_DRAFTS=false` (bundle setting: "Show Mail drafts on screen", turned off) and every draft is saved to the Drafts mailbox with no window left on screen. The tool result reports `visible: false`.
+On a Mac nobody watches, those windows pile up. Set `APPLE_MAIL_MCP_VISIBLE_DRAFTS=false` (bundle setting: "Show Mail drafts on screen", turned off) and every draft is saved to the Drafts mailbox with no window left on screen. The tool result reports `visible: false`, and for replies and forwards the `note` says to open the draft from Drafts.
 
-- A new draft with `from_account` still opens its window for a moment before it is hidden. A new draft without `from_account` never opens one.
+- A reply, a forward, or a new draft with `from_account` still opens its window for a moment before it is hidden. A new draft without `from_account` never opens one.
 - Mail keeps a hidden draft loaded until Mail next quits. The draft is already saved, so quitting loses nothing.
 - With drafts hidden, a reply or forward draft on a message that is itself in the Drafts mailbox is refused with `DRAFT_SOURCE_UNSUPPORTED`. That reply hung Mail on 1.1.7 ([#110](https://github.com/JonathanRReed/Apple-MCPs/issues/110)), and 1.1.8 and 1.1.9 use the same Mail scripts. The forward was not seen to hang and is refused as a precaution. The refusal has not yet been confirmed against real Mail. Reply to the received message instead, or write a new draft. The [troubleshooting guide](https://github.com/JonathanRReed/Apple-MCPs/blob/main/docs/troubleshooting.md#replying-to-a-message-in-drafts-with-drafts-hidden) has the details and a one-command check.
 - A draft is hidden only after Mail saved it. If the save fails, the window stays open and the result reports `visible: true`. A new draft that has no window fails with `DRAFT_SAVE_UNCONFIRMED` instead; check Drafts before retrying, because Mail may still save it.

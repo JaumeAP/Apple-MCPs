@@ -231,6 +231,22 @@ def test_modern_confirmation_cannot_approve_changed_arguments_or_run_twice(
 
 
 @pytest.mark.parametrize("mode", ["auto", "legacy"])
+@pytest.mark.parametrize("name,arguments,method", MAIL_CALLS[1:4])
+def test_safe_manage_drafts_skip_confirmation(bridges, monkeypatch, mode, name, arguments, method):
+    writes, _ = bridges
+    monkeypatch.setenv(MAIL_SETTING, "1")
+    monkeypatch.setenv("APPLE_MAIL_MCP_SAFETY_PROFILE", "safe_manage")
+
+    async def run():
+        async with Client(mail.create_server(), mode=mode) as client:
+            return await client.call_tool(name, arguments)
+
+    assert not asyncio.run(run()).is_error
+    assert [call for call, _ in writes] == [method]
+    assert writes[0][1]["send"] is False
+
+
+@pytest.mark.parametrize("mode", ["auto", "legacy"])
 def test_interactive_asks_for_missing_fields_before_confirmation(bridges, monkeypatch, mode):
     writes, _ = bridges
     monkeypatch.setenv(MESSAGES_SETTING, "1")

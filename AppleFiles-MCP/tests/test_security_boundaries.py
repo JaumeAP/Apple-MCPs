@@ -225,12 +225,11 @@ def open_calls(monkeypatch):
         for suffix in (".command", ".tool", ".terminal", ".jar", ".inetloc", ".fileloc", ".shortcut", ".scpt", ".applescript")
     ] + [
         (suffix, False, mode)
-        for suffix, mode in (("", 0o700), (".sh", 0o010), (".zsh", 0o001), (".bash", 0o100), (".csh", 0o100),
+        for suffix, mode in (("", 0o100), (".sh", 0o010), (".zsh", 0o001), (".bash", 0o100), (".csh", 0o100),
                              (".fish", 0o100), (".py", 0o100), (".rb", 0o100), (".pl", 0o100), (".js", 0o100))
     ],
 )
-def test_open_launchable_path_is_refused_in_every_mode(monkeypatch, layout, open_calls, suffix, directory, mode) -> None:
-    # The fork refuses launchable files in full_access too, not only in safe_manage.
+def test_open_launchable_path_requires_full_access(monkeypatch, layout, open_calls, suffix, directory, mode) -> None:
     path = layout["root"] / f"download{suffix}"
     if directory:
         path.mkdir()
@@ -238,13 +237,18 @@ def test_open_launchable_path_is_refused_in_every_mode(monkeypatch, layout, open
         path.touch()
     path.chmod(mode)
 
-    for safety_mode in ("safe_manage", "full_access"):
-        _configure(monkeypatch, safety_mode)
-        denied = tools.files_open_path(str(path))
-        assert denied.ok is False and denied.error.error_code == "UNSAFE_OPEN_TARGET"
-        assert str(path) in denied.error.message
-        assert "files_reveal_in_finder" in denied.error.suggestion
-        assert open_calls == []
+    _configure(monkeypatch, "safe_manage")
+    denied = tools.files_open_path(str(path))
+    assert denied.ok is False and denied.error.error_code == "OPEN_REQUIRES_FULL_ACCESS"
+    assert str(path) in denied.error.message
+    assert "runs when opened" in denied.error.message
+    assert "files_reveal_in_finder" in denied.error.suggestion
+    assert f"{SAFETY_ENV_VAR}=full_access" in denied.error.suggestion
+    assert open_calls == []
+
+    _configure(monkeypatch, "full_access")
+    assert tools.files_open_path(str(path)).opened is True
+    assert open_calls == [("open", str(path))]
 
 
 def test_open_checks_the_resolved_symlink_target(monkeypatch, layout, open_calls) -> None:
@@ -253,14 +257,18 @@ def test_open_checks_the_resolved_symlink_target(monkeypatch, layout, open_calls
     link = layout["root"] / "download.txt"
     link.symlink_to(target)
 
-    for safety_mode in ("safe_manage", "full_access"):
-        _configure(monkeypatch, safety_mode)
-        denied = tools.files_open_path(str(link))
-        assert denied.ok is False and denied.error.error_code == "UNSAFE_OPEN_TARGET"
-        assert open_calls == []
+    _configure(monkeypatch, "safe_manage")
+    denied = tools.files_open_path(str(link))
+    assert denied.ok is False and denied.error.error_code == "OPEN_REQUIRES_FULL_ACCESS"
+    assert str(link) in denied.error.message and str(target) not in denied.error.message
+    assert open_calls == []
+
+    _configure(monkeypatch, "full_access")
+    assert tools.files_open_path(str(link)).opened is True
+    assert open_calls == [("open", str(target))]
 
 
-@pytest.mark.parametrize(("name", "directory"), [("inside.txt", False), ("folder", True)])
+@pytest.mark.parametrize(("name", "directory"), [("inside.txt", False), ("script.sh", False), ("folder", True), ("folder.command", True)])
 def test_open_ordinary_paths_in_safe_manage(monkeypatch, layout, open_calls, name, directory) -> None:
     _configure(monkeypatch, "safe_manage")
     path = layout["root"] / name
@@ -271,7 +279,7 @@ def test_open_ordinary_paths_in_safe_manage(monkeypatch, layout, open_calls, nam
         path.chmod(0o644)
 
     assert tools.files_open_path(str(path)).opened is True
-    assert open_calls == [("open", "--", str(path))]
+    assert open_calls == [("open", str(path))]
 
 
 def test_create_folder_creates_missing_parents(monkeypatch, layout) -> None:
