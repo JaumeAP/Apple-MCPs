@@ -1378,7 +1378,7 @@ def test_occurrence_id_miss_does_not_fall_back_to_automation(monkeypatch):
     monkeypatch.setattr(bridge, "_fallback_delete_event", unexpected)
 
     with pytest.raises(CalendarBridgeError) as failure:
-        bridge.delete_event("ABC-123@2026-10-12T07:00:00Z")
+        bridge.delete_event("occurrence::ABC-123@2026-10-12T07:00:00Z")
     assert failure.value.error_code == "EVENT_NOT_FOUND"
 
 
@@ -1414,7 +1414,7 @@ def test_recurring_events_get_occurrence_ids_in_the_helper():
     assert source.count("resolveEvent(store: store, eventID: eventID)") == 5
     assert source.count("store.event(withIdentifier:") == 1
     # An occurrence id already names the occurrence a scoped write starts from.
-    assert "scope == .series || event.isDetached || occurrenceIDParts(eventID) != nil" in source
+    assert "if eventID.hasPrefix(occurrencePrefix) {" in source
 
 
 def test_calendar_fallback_mutation_keeps_automation_guidance(monkeypatch, tmp_path):
@@ -2468,3 +2468,26 @@ def test_fallback_lists_midnight_at_page_boundary_once(monkeypatch, tmp_path):
     short = bridge.list_events("2026-02-01T00:00:00Z", end, calendar_id="Work", limit=1)
     assert [event.title for event in wide] == ["Before", "Boundary", "After"]
     assert [event.title for event in short] == ["Boundary"]
+
+
+@pytest.mark.parametrize("code", ["EVENT_NOT_FOUND", "HELPER_EXECUTION_FAILED", "PERMISSION_DENIED"])
+@pytest.mark.parametrize("method", ["get_event", "update_event", "delete_event"])
+def test_native_occurrence_id_never_falls_back_to_automation(monkeypatch, code, method):
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+
+    def failed(command: str, *args: str) -> dict[str, object]:
+        raise CalendarBridgeError(code, "unavailable")
+
+    def unexpected(*args, **kwargs):
+        raise AssertionError("JXA cannot resolve an occurrence id")
+
+    monkeypatch.setattr(bridge, "_run_helper", failed)
+    monkeypatch.setattr(bridge, "_fallback_" + method, unexpected)
+    with pytest.raises(CalendarBridgeError) as failure:
+        getattr(bridge, method)("occurrence::ABC-123@2026-10-12T07:00:00Z")
+    assert failure.value.error_code == code
+
+
+def test_legacy_uid_with_a_date_suffix_still_allows_automation():
+    bridge = CalendarBridge(Path("/tmp/source.swift"), Path("/tmp/helper"))
+    assert bridge._should_use_fallback(CalendarBridgeError("PERMISSION_DENIED", "unavailable"), "abc@2026-10-12T07:00:00Z")

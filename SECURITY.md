@@ -37,7 +37,7 @@ A mistyped or blank mode runs as `safe_readonly`, and the health tool reports it
 | Contacts | `APPLE_CONTACTS_MCP_SAFETY_MODE` | Read and search | Create and change contacts | Delete contacts | `safe_manage` |
 | Notes | `APPLE_NOTES_MCP_SAFETY_MODE` | Read and search | Create, change, move and delete notes. Create and rename folders | Delete folders with their notes | `safe_manage` |
 | Shortcuts | `APPLE_SHORTCUTS_MCP_SAFETY_MODE` | List and view | **Run any shortcut** | Nothing more | `safe_manage` |
-| Files | `APPLE_FILES_MCP_SAFETY_MODE` | List, search, read text, read tags | Create folders, move, rename, tag, open ordinary files and folders, reveal in Finder | Delete files. Open apps and other files that run when opened | `safe_manage` |
+| Files | `APPLE_FILES_MCP_SAFETY_MODE` | List, search, read text, read tags | Create folders, move, rename, tag, open ordinary files and folders, reveal in Finder | Replace text in files, delete files, open apps and other files that run when opened | `safe_manage` |
 | System | `APPLE_SYSTEM_MCP_SAFETY_MODE` | Battery, running apps, system settings, app preferences and clipboard contents | Set the clipboard, show notifications and change supported settings | Launch an allowed app or use GUI controls after confirmation | `safe_manage` |
 | Maps | none | Search, directions, open Maps | | | |
 
@@ -76,7 +76,7 @@ Use a client that shows you the form. A client that auto-approves can grant perm
 | `APPLE_FILES_MCP_ALLOWED_ROOTS` | Files tools read and write only inside these folders. An allowed folder itself can't be moved or deleted | Desktop, Documents, Downloads, iCloud Drive |
 | `APPLE_MAIL_MCP_ALLOWED_ATTACHMENT_ROOT` | Mail attaches local files only from this folder. A forward still carries the original message's own attachments | Unset, so local attachments are off |
 | `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` | Messages sends regular files only from these folders, staged privately before handoff | Unset, so attachments are off |
-| `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` | The files an agent passes to a shortcut, and the path it asks for output at, must be inside these folders | The Files folders |
+| `APPLE_SHORTCUTS_MCP_ALLOWED_ROOTS` | The files an agent passes to a shortcut, and the path it asks for output at, must be inside these folders, with no hidden segment and not under `~/Library` (iCloud Drive and Library folders you list are allowed). An output path that already exists is refused | The Files folders |
 | `APPLE_CALENDAR_MCP_ALLOWED_CALENDARS` | Reads and writes only in these calendars | Unset, so all calendars |
 | `APPLE_CALENDAR_MCP_WRITE_ALLOWED_CALENDARS` | Writes only in these calendars. A write with no resolvable calendar is refused | Unset |
 | `APPLE_REMINDERS_MCP_ALLOWED_LISTS` | Reads and writes only in these lists. This also limits new list names and move destinations. | Unset, so all lists |
@@ -95,7 +95,7 @@ Each HTTP server creates its own token in a `0600` file in the `0700` folder `~/
 
 - **Reading is not limited by the modes.** In every mode the agent can read your mail, messages, notes, contacts, clipboard and the files in your allowed folders. Text it reads can ask it to read more, and anything else your client is connected to, such as a browser or another MCP server, can carry that data out. This server can't see or limit those tools.
 - **Inside what a mode allows, an injected instruction has the same reach as you.** If Messages can send, a message the agent reads can try to make it send. The server asks you directly only where you turn confirmation on, and in a few other places such as which occurrences of a repeating calendar event to change, and only when your client supports it. For everything else, your client's tool approval is the check on a single action. Tools that only read are marked read-only so clients can ask before the rest. Keep that approval on for tools that send, delete or run things.
-- **Some allowed actions run code.** `shortcuts_run_shortcut` runs whatever the shortcut does, which can include shell scripts, and a shortcut reads and writes wherever its own actions say. `system_open_application` opens any installed app, and listing an app's menus brings that app to the front.
+- **Some allowed actions run code.** `shortcuts_run_shortcut` runs whatever the shortcut does, which can include shell scripts, and a shortcut reads and writes wherever its own actions say. `system_open_application` opens an allowed app in a [supported install folder](AppleSystem-MCP/README.md#application-lookup) after you confirm its path. Listing an app's menus brings it to the front.
 - **A Finder alias can still open an app.** The Files launch check follows symlinks. It does not resolve Finder aliases.
 - **Mail's Outbox is only partly covered.** Below `full_access` no tool sends, and a move into a mailbox named `Outbox` is refused, because Mail may send what is placed there. That check uses the English name, and whether Mail sends a message moved there has not been tested against the app.
 - **Local does not mean private.** The servers run on your Mac. Your client may send what the tools return to its model provider, and Apple apps may sync through iCloud or another account.
@@ -105,7 +105,7 @@ Each HTTP server creates its own token in a `0600` file in the `0700` folder `~/
 
 ## How releases reach you
 
-`uvx` can pick up a new release without you asking for it, so a release is code that runs with your permissions. Releases are built by GitHub Actions from a tagged commit and published to PyPI through trusted publishing, with no stored upload token. Every action in the workflows is pinned to a commit. Each GitHub release carries the bundles, wheels and a `SHA256SUMS` file. To stay on a version you have reviewed, pin it in your client config, as in `uvx apple-tools-mcp@1.1.11`.
+`uvx` can pick up a new release without you asking for it, so a release is code that runs with your permissions. Releases are built by GitHub Actions from a tagged commit and published to PyPI through trusted publishing, with no stored upload token. Every action in the workflows is pinned to a commit. Each GitHub release carries the bundles, wheels and a `SHA256SUMS` file. To stay on a version you have reviewed, pin it in your client config, as in `uvx apple-tools-mcp@1.2.0`.
 
 Use `gh attestation verify` to check a downloaded file against the release workflow and tag. See [post-release verification](docs/publishing.md#post-release-verification) for the command. GitHub releases before 1.1.11 have no build attestations. [Signatures and post-quantum safety](#signatures-and-post-quantum-safety) says which of these checks a quantum computer could someday forge.
 

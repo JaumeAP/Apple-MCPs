@@ -6,12 +6,18 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [1.2.0-jap.1] - 2026-12-16 (JaumeAP fork)
+
 ### Changed
 
-- Merged upstream `main` up to c9ad844 (1.1.10, 1.1.11 and the unreleased scope
-  and confirmation enforcement). Where the fork and upstream differ the fork
+- Merged upstream `main` up to c888351 (1.1.10, 1.1.11, 1.2.0 and
+  `messages_mark_conversation_read`). Where the fork and upstream differ the fork
   stays stricter: HTTP accepts only `127.0.0.1`, `::1` and `localhost` (with the
   new bearer authentication on top) and Contacts uses the Contacts framework helper.
+- Files: `files_replace_text` is upstream's version and now requires `full_access`.
+  The fork keeps refusing a path with a hidden segment.
+- Contacts: the fork keeps notes on by default and the Contacts.app retry for
+  contacts that have a note. `APPLE_CONTACTS_MCP_NOTES` is not used.
 - Mail `safe_manage` again saves replies and forwards as drafts, as upstream
   does, including `mail_reply_latest_in_thread`, with upstream's refusal
   (`DRAFT_SOURCE_UNSUPPORTED`) of a hidden reply to a message in Drafts. In
@@ -24,12 +30,41 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
   (an `os.pathsep` list) stays and wins when set. This reverts the Downloads,
   Desktop and Documents default of 1.1.9-jap.1.
 
+### Added
+
+- Messages and Apple-Tools can mark a conversation as read with `messages_mark_conversation_read` on macOS 27. It runs a [Shortcut you create once](AppleMessages-MCP/README.md#mark-conversations-as-read), then confirms in chat.db. Thanks to José Vera for finding the Shortcuts route.
+
+## [1.2.0] - 2026-12-12
+
 ### Upgrade notes
 
-- Streamable HTTP requires a bearer token. The default stdio transport needs no changes.
-- System app launches and GUI controls require full access, an allowed app and confirmation for each action.
-- Notes and Reminders apply account, folder and list restrictions to resources and changes. Mail checks the sender, recipients and thread before acting. Calendar limits each listing request to 366 days and 500 events.
-- Apple-Tools keeps less data in action history and checks current permissions before showing it.
+- The default stdio transport needs no changes. Streamable HTTP now requires a [bearer token](README.md#require-a-token-over-http) on every request.
+- To open apps or use GUI controls, set `APPLE_SYSTEM_MCP_SAFETY_MODE=full_access`, list permitted bundle IDs in `APPLE_SYSTEM_MCP_GUI_ALLOWED_APPS` and confirm each action.
+- To send attachments, set `APPLE_MESSAGES_MCP_ALLOWED_ROOTS` to the folders you want to share. Text messages work as before.
+- Shortcuts refuses hidden paths, existing output files and paths under `~/Library` outside iCloud Drive or explicitly allowed Library folders. Choose a new output filename if you get `OUTPUT_PATH_EXISTS`.
+- Calendar and Reminders rebuild their shared Swift helper on first use. macOS may ask for access again.
+
+### Added
+
+- Native Calendar gives each occurrence of a repeating event its own ID. Older series IDs still work. Updates and deletes require a scope and stop if a supplied date disagrees with the occurrence ID.
+- Files and Apple-Tools can replace exact text in UTF-8 files with `files_replace_text`. This requires `full_access` and a file in an allowed folder. Set `replace_all` to change more than one match.
+- Set `APPLE_CONTACTS_MCP_NOTES=1` to read and write notes through Contacts.app while keeping other contact fields on the native backend. This requires Automation permission. A failed note read or a partial create returns `note_error`.
+
+### Changed
+
+- System uses NSWorkspace for app lookups. Listing apps no longer needs Automation permission. The first lookup builds a Swift helper with the Xcode Command Line Tools.
+- `system_open_application` shows the app path for confirmation and stops if the path or bundle ID changes. It accepts apps only in [supported install folders](AppleSystem-MCP/README.md#application-lookup).
+- Calendar limits each listing request to 366 days and 500 events.
+
+### Fixed
+
+- Calendar automation includes events that start at midnight on a page boundary exactly once.
+- Shortcuts treats a leading dash in a shortcut name, folder name or output type as part of the value.
+
+### Security
+
+- Notes and Reminders enforce account, folder and list restrictions on resources and changes. Mail checks the sender, recipients and thread before acting.
+- Apple-Tools stores less data in action history and checks current permissions before showing it.
 
 ## [1.1.9-jap.3] - 2026-12-03 (JaumeAP fork)
 

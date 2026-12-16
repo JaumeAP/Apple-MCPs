@@ -14,7 +14,7 @@ async def files_replace_text(
 ) -> Any:
     """Replace Text In File
 
-    Replace old_text with new_text inside an existing UTF-8 text file inside the allowed roots. old_text must appear exactly once unless replace_all is true. The file is rewritten atomically and keeps its permissions. No segment below the allowed root may start with a dot.
+    Replace exact text in a UTF-8 file under an allowed root. Requires full_access. The file must be at most 10 MiB before and after editing. Use a unique match or set replace_all.
 
     Example:
         await files_replace_text(client, path='/path/to/item', old_text='example_old_text', new_text='example_new_text')
