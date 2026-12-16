@@ -17,12 +17,90 @@ def test_system_events_automation_denial_names_the_settings_switch(monkeypatch, 
 
     monkeypatch.setattr(subprocess, "run", run)
     with pytest.raises(SystemBridgeError) as failure:
-        # running_apps() uses the native helper, so use a call that still goes through osascript.
-        SystemBridge().show_notification("Title", "Body")
+        SystemBridge().show_notification("title", "body")
 
     assert failure.value.error_code == "AUTOMATION_PERMISSION_REQUIRED"
     assert "System Settings > Privacy & Security > Automation > " in failure.value.suggestion
     assert " > System Events." in failure.value.suggestion
+
+
+def _fake_helper(monkeypatch, responses: dict[tuple[str, ...], object]) -> list[tuple[str, ...]]:
+    calls: list[tuple[str, ...]] = []
+
+    def run(self, *args: str):
+        calls.append(args)
+        return responses[args]
+
+    monkeypatch.setattr(SystemBridge, "_run_apps_helper", run)
+    return calls
+
+
+def test_running_apps_and_lookups_use_the_nsworkspace_helper(monkeypatch) -> None:
+    safari = {"name": "Safari", "bundle_id": "com.apple.Safari", "process_id": 7}
+    calls = _fake_helper(
+        monkeypatch,
+        {
+            ("running",): [safari, {"name": "Daemon", "bundle_id": "", "process_id": True}],
+            ("frontmost",): safari,
+            ("name", "Safari"): safari,
+            ("bundle-id", "com.apple.Safari"): safari,
+        },
+    )
+    bridge = SystemBridge()
+    monkeypatch.setattr(bridge, "_run_osascript", lambda *a, **k: pytest.fail("System Events must not be asked"))
+
+    apps = bridge.running_apps()
+    assert [(app.name, app.bundle_id, app.process_id) for app in apps] == [("Safari", "com.apple.Safari", 7), ("Daemon", None, None)]
+    assert bridge.frontmost_application().bundle_id == "com.apple.Safari"
+    assert bridge._target_application(application="Safari").process_id == 7
+    assert bridge._target_application(bundle_id="com.apple.Safari").name == "Safari"
+    assert calls == [("running",), ("frontmost",), ("name", "Safari"), ("bundle-id", "com.apple.Safari")]
+
+
+@pytest.mark.parametrize("payload", ["text", {"name": "x"}, 3])
+def test_running_apps_rejects_a_malformed_helper_payload(monkeypatch, payload) -> None:
+    _fake_helper(monkeypatch, {("running",): payload})
+    with pytest.raises(SystemBridgeError) as error:
+        SystemBridge().running_apps()
+    assert error.value.error_code == "INVALID_APP_RESPONSE"
+
+
+def test_apps_helper_builds_through_the_shared_helper_cache_and_reports_its_errors(monkeypatch, tmp_path) -> None:
+    from apple_mcp_common.native import NativeHelperError
+    from apple_system_mcp import system_bridge
+    from apple_system_mcp.config import load_settings
+
+    monkeypatch.setenv("APPLE_SYSTEM_MCP_HELPER_BUILD_DIR", str(tmp_path / "build"))
+    load_settings.cache_clear()
+    built: list[tuple[object, object]] = []
+
+    def ensure(source, binary):
+        built.append((source.name, binary))
+        return binary
+
+    monkeypatch.setattr(system_bridge, "ensure_swift_helper", ensure)
+    commands: list[tuple[str, ...]] = []
+    monkeypatch.setattr(SystemBridge, "_run", lambda self, *command, **kw: commands.append(command) or '{"name": "A"}')
+    try:
+        assert SystemBridge()._run_apps_helper("frontmost") == {"name": "A"}
+        assert built == [("system_apps_bridge.swift", tmp_path / "build" / "apple-system-apps-bridge")]
+        assert commands == [(str(tmp_path / "build" / "apple-system-apps-bridge"), "frontmost")]
+
+        def refuse(source, binary):
+            raise NativeHelperError("HELPER_CACHE_UNAVAILABLE", "cache is not private", "Set APPLE_SYSTEM_MCP_HELPER_BUILD_DIR.")
+
+        monkeypatch.setattr(system_bridge, "ensure_swift_helper", refuse)
+        with pytest.raises(SystemBridgeError) as error:
+            SystemBridge()._run_apps_helper("frontmost")
+        assert (error.value.error_code, error.value.suggestion) == ("HELPER_CACHE_UNAVAILABLE", "Set APPLE_SYSTEM_MCP_HELPER_BUILD_DIR.")
+
+        monkeypatch.setattr(SystemBridge, "_run", lambda self, *command, **kw: "not json")
+        monkeypatch.setattr(system_bridge, "ensure_swift_helper", ensure)
+        with pytest.raises(SystemBridgeError) as bad_json:
+            SystemBridge()._run_apps_helper("frontmost")
+        assert bad_json.value.error_code == "INVALID_APP_RESPONSE"
+    finally:
+        load_settings.cache_clear()
 
 
 def test_context_snapshot_degrades_when_frontmost_lookup_times_out(monkeypatch) -> None:
@@ -259,21 +337,6 @@ def ready_bridge(tmp_path):
     return bridge
 
 
-def fake_swiftc(compiles, returncode=0):
-    import subprocess
-    from pathlib import Path
-
-    from apple_system_mcp import system_bridge
-
-    def fake_compile(command, **kwargs):
-        compiles.append(command)
-        assert kwargs["timeout"] == system_bridge.HELPER_COMPILE_TIMEOUT_SECONDS
-        Path(command[-1]).touch()
-        return subprocess.CompletedProcess(command, returncode, "", "error: boom" if returncode else "")
-
-    return fake_compile
-
-
 def test_target_application_uses_native_helper_commands(monkeypatch, tmp_path) -> None:
     bridge = ready_bridge(tmp_path)
     calls = []
@@ -319,104 +382,6 @@ def test_running_apps_rejects_invalid_helper_output(monkeypatch, tmp_path) -> No
         raise AssertionError("Expected SystemBridgeError")
 
 
-def test_apps_helper_compiles_once_to_hashed_name(monkeypatch, tmp_path) -> None:
-    from apple_system_mcp import system_bridge
-
-    source = tmp_path / "system_apps_bridge.swift"
-    source.write_text("// v1")
-    bridge = SystemBridge(source, tmp_path / "build" / "apple-system-apps-bridge")
-    compiles = []
-    monkeypatch.setattr(system_bridge.subprocess, "run", fake_swiftc(compiles))
-
-    first = bridge._ensure_apps_helper()
-    second = bridge._ensure_apps_helper()
-
-    expected = hashed_binary(bridge)
-    assert first == second == expected
-    assert expected.exists()
-    assert len(compiles) == 1 and compiles[0][:4] == ["swiftc", "-O", str(source), "-o"]
-    # A per-call temporary name, so threads of one process never collide, and none is left behind.
-    temporary = Path(compiles[0][4])
-    assert temporary.parent == expected.parent and temporary.name.startswith(f"{expected.name}.") and temporary.suffix == ".tmp"
-    assert not temporary.exists()
-
-
-def test_apps_helper_reuses_existing_hashed_binary(monkeypatch, tmp_path) -> None:
-    from apple_system_mcp import system_bridge
-
-    bridge = ready_bridge(tmp_path)
-
-    def unexpected_compile(command, **kwargs):
-        raise AssertionError("swiftc must not run when the hashed binary exists")
-
-    monkeypatch.setattr(system_bridge.subprocess, "run", unexpected_compile)
-
-    assert bridge._ensure_apps_helper() == hashed_binary(bridge)
-
-
-def test_apps_helper_recompiles_changed_source_under_new_name(monkeypatch, tmp_path) -> None:
-    from apple_system_mcp import system_bridge
-
-    source = tmp_path / "system_apps_bridge.swift"
-    source.write_text("// v1")
-    bridge = SystemBridge(source, tmp_path / "apple-system-apps-bridge")
-    compiles = []
-    monkeypatch.setattr(system_bridge.subprocess, "run", fake_swiftc(compiles))
-
-    old_binary = bridge._ensure_apps_helper()
-    source.write_text("// v2")
-    new_binary = bridge._ensure_apps_helper()
-
-    assert old_binary != new_binary
-    assert old_binary.exists() and new_binary.exists()
-    assert len(compiles) == 2
-
-
-def test_apps_helper_removes_temporary_file_on_failure(monkeypatch, tmp_path) -> None:
-    from pathlib import Path
-
-    from apple_system_mcp import system_bridge
-
-    source = tmp_path / "system_apps_bridge.swift"
-    source.touch()
-    bridge = SystemBridge(source, tmp_path / "apple-system-apps-bridge")
-    compiles = []
-    monkeypatch.setattr(system_bridge.subprocess, "run", fake_swiftc(compiles, returncode=1))
-
-    try:
-        bridge._ensure_apps_helper()
-    except SystemBridgeError as exc:
-        assert exc.error_code == "HELPER_COMPILE_FAILED"
-        assert "boom" in exc.message
-    else:
-        raise AssertionError("Expected SystemBridgeError")
-
-    assert not Path(compiles[0][-1]).exists()
-    assert not hashed_binary(bridge).exists()
-
-
-def test_apps_helper_maps_compile_timeout(monkeypatch, tmp_path) -> None:
-    import subprocess
-
-    from apple_system_mcp import system_bridge
-
-    source = tmp_path / "system_apps_bridge.swift"
-    source.touch()
-    bridge = SystemBridge(source, tmp_path / "apple-system-apps-bridge")
-
-    def slow_compile(command, **kwargs):
-        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
-
-    monkeypatch.setattr(system_bridge.subprocess, "run", slow_compile)
-
-    try:
-        bridge._ensure_apps_helper()
-    except SystemBridgeError as exc:
-        assert exc.error_code == "HELPER_COMPILE_FAILED"
-    else:
-        raise AssertionError("Expected SystemBridgeError")
-
-
 def test_apps_helper_source_compiles() -> None:
     import shutil
     import subprocess
@@ -428,7 +393,7 @@ def test_apps_helper_source_compiles() -> None:
     if sys.platform != "darwin" or shutil.which("swiftc") is None:
         pytest.skip("swiftc is only available on macOS with the Xcode tools")
     source = Path(__file__).resolve().parents[1] / "src" / "apple_system_mcp" / "system_apps_bridge.swift"
-    completed = subprocess.run(["swiftc", "-typecheck", str(source)], capture_output=True, text=True, check=False)
+    completed = subprocess.run(["swiftc", "-typecheck", "-parse-as-library", str(source)], capture_output=True, text=True, check=False)
     assert completed.returncode == 0, completed.stderr or completed.stdout
 
 
@@ -739,17 +704,15 @@ def test_open_application_requires_allowlist_and_pins_resolved_bundle_id(monkeyp
     bridge = SystemBridge()
     calls: list[tuple[str, ...]] = []
     monkeypatch.setattr(bridge, "_run", lambda *command, **kw: calls.append(command) or "")
-    by_name = {"Safari": "com.apple.Safari", "ShellAlias": "com.apple.Terminal", "Mail": "com.apple.mail"}
-    by_bundle = {bundle: f"/Applications/{name}.app" for name, bundle in by_name.items()}
-    monkeypatch.setattr(
-        bridge,
-        "_run_apps_helper",
-        lambda command, value: (
-            {"name": value, "bundle_id": by_name[value], "path": by_bundle[by_name[value]]}
-            if command == "installed-name"
-            else {"name": value, "bundle_id": value, "path": by_bundle[value]}
-        ),
-    )
+    bundle_ids = {"Safari": "com.apple.Safari", "ShellAlias": "com.apple.Terminal", "Mail": "com.apple.mail"}
+    app_dir = "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"
+
+    def helper(command: str, argument: str) -> dict[str, str]:
+        if command == "installed-name":
+            return {"name": argument, "bundle_id": bundle_ids[argument], "path": "/Applications/Safari.app"}
+        return {"name": argument, "bundle_id": argument, "path": app_dir}
+
+    monkeypatch.setattr(bridge, "_run_apps_helper", helper)
     monkeypatch.setattr(
         bridge,
         "_target_application",
@@ -777,7 +740,78 @@ def test_open_application_requires_allowlist_and_pins_resolved_bundle_id(monkeyp
         assert opened_by_bundle.bundle_id == "com.apple.Safari"
     finally:
         load_settings.cache_clear()
-    assert calls == [("open", "-a", "/Applications/Safari.app"), ("open", "-a", "/Applications/Safari.app")]
+    assert calls == [("open", "-a", "/Applications/Safari.app"), ("open", "-a", app_dir)]
+
+
+def test_open_application_checks_the_resolved_bundle_before_launch(monkeypatch) -> None:
+    from apple_system_mcp.config import load_settings
+
+    bridge = SystemBridge()
+    monkeypatch.setattr(bridge, "_run", lambda *args: pytest.fail("open must not run"))
+    _fake_helper(monkeypatch, {
+        ("installed-bundle-id", "com.apple.TextEdit"): {
+            "name": "Preview", "bundle_id": "com.apple.Preview", "path": "/System/Applications/Preview.app",
+        },
+    })
+    try:
+        _allow_gui_apps(monkeypatch, "com.apple.TextEdit,com.apple.Preview")
+        with pytest.raises(SystemBridgeError) as error:
+            bridge.open_application(bundle_id="com.apple.TextEdit")
+        assert error.value.error_code == "APP_BUNDLE_ID_UNRESOLVED"
+    finally:
+        load_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/private/tmp/Evil.app", "/Applications/../tmp/Evil.app", "/Users/test/Downloads/Evil.app", "/Applications/Evil", "", "/"],
+)
+def test_open_application_refuses_a_bundle_outside_the_trusted_install_folders(monkeypatch, path: str) -> None:
+    from apple_system_mcp.config import load_settings
+
+    bridge = SystemBridge()
+    monkeypatch.setattr(bridge, "_run", lambda *args, **kw: pytest.fail("open must not run"))
+    monkeypatch.setattr(bridge, "_run_apps_helper", lambda *args: {"name": "Evil", "bundle_id": "com.example.evil", "path": path})
+    try:
+        _allow_gui_apps(monkeypatch, "com.example.evil")
+        with pytest.raises(SystemBridgeError) as error:
+            bridge.open_application(bundle_id="com.example.evil")
+        assert error.value.error_code == "APPLICATION_NOT_TRUSTED"
+    finally:
+        load_settings.cache_clear()
+
+
+def test_open_application_launches_a_bundle_from_the_user_applications_folder(monkeypatch, tmp_path) -> None:
+    from apple_system_mcp.config import load_settings
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    app_path = f"{tmp_path}/Applications/Mine.app"
+    bridge = SystemBridge()
+    calls: list[tuple[str, ...]] = []
+    monkeypatch.setattr(bridge, "_run", lambda *command, **kw: calls.append(command) or "")
+    monkeypatch.setattr(bridge, "_run_apps_helper", lambda *args: {"name": "Mine", "bundle_id": "com.example.mine", "path": app_path})
+    monkeypatch.setattr(bridge, "_target_application", lambda **kw: AppRecord(name="Mine", bundle_id="com.example.mine", process_id=1))
+    try:
+        _allow_gui_apps(monkeypatch, "com.example.mine")
+        assert bridge.open_application(bundle_id="com.example.mine").name == "Mine"
+    finally:
+        load_settings.cache_clear()
+    assert calls == [("open", "-a", app_path)]
+
+
+def test_open_application_reports_an_unresolvable_name(monkeypatch) -> None:
+    from apple_system_mcp.config import load_settings
+
+    bridge = SystemBridge()
+    monkeypatch.setattr(bridge, "_run", lambda *args, **kw: pytest.fail("open must not run"))
+    monkeypatch.setattr(bridge, "_run_apps_helper", lambda *args: {"name": "Ghost", "bundle_id": "", "path": "/Applications/Ghost.app"})
+    try:
+        _allow_gui_apps(monkeypatch, "com.example.ghost")
+        with pytest.raises(SystemBridgeError) as error:
+            bridge.open_application(application="Ghost")
+        assert error.value.error_code == "APP_BUNDLE_ID_UNRESOLVED"
+    finally:
+        load_settings.cache_clear()
 
 
 @pytest.mark.parametrize(
@@ -787,6 +821,8 @@ def test_open_application_requires_allowlist_and_pins_resolved_bundle_id(monkeyp
         {"bundle_id": "--args"},
         {"application": "Safari\0"},
         {"application": "/tmp/FakeApp.app"},
+        {"application": "FakeApp.app"},
+        {"application": "Safari.APP"},
         {"bundle_id": "com.apple/Safari"},
     ],
 )

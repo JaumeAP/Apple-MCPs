@@ -8,6 +8,8 @@ from apple_mcp_common.confirmation import confirmation_enabled
 
 CONFIRMATION_ENV_VAR = "APPLE_MESSAGES_MCP_CONFIRM_SENDS"
 ALLOWED_ROOTS_ENV_VAR = "APPLE_MESSAGES_MCP_ALLOWED_ROOTS"
+MARK_READ_SHORTCUT_ENV_VAR = "APPLE_MESSAGES_MCP_MARK_READ_SHORTCUT"
+DEFAULT_MARK_READ_SHORTCUT = "Mark Messages Conversation Read"
 
 SafetyMode = Literal["safe_readonly", "safe_manage", "full_access"]
 VALID_SAFETY_MODES = frozenset({"safe_readonly", "safe_manage", "full_access"})
@@ -23,6 +25,7 @@ class Settings:
     transport: str
     allowed_roots: tuple[Path, ...]
     confirm_sends: bool = False
+    mark_read_shortcut: str = DEFAULT_MARK_READ_SHORTCUT
 
 
 def _parse_roots(value: str | None, separator: str) -> tuple[Path, ...]:
@@ -58,11 +61,12 @@ def load_settings() -> Settings:
 
     return Settings(
         server_name="Apple Messages MCP",
-        version="1.1.11",
+        version="1.2.0",
         safety_mode=cast(SafetyMode, raw_safety_mode),
         db_path=Path(os.environ.get("APPLE_MESSAGES_MCP_DB_PATH", str(Path.home() / "Library" / "Messages" / "chat.db"))).expanduser(),
         log_level=os.environ.get("APPLE_MESSAGES_MCP_LOG_LEVEL", "INFO").strip().upper() or "INFO",
         transport=os.environ.get("APPLE_MESSAGES_MCP_TRANSPORT", "stdio").strip().lower() or "stdio",
         confirm_sends=confirmation_enabled(CONFIRMATION_ENV_VAR),
         allowed_roots=_allowed_roots(),
+        mark_read_shortcut=os.environ.get(MARK_READ_SHORTCUT_ENV_VAR, "").strip() or DEFAULT_MARK_READ_SHORTCUT,
     )

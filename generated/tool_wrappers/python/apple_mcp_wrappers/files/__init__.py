@@ -23,6 +23,8 @@ from .files_create_folder import files_create_folder
 from .files_create_file import files_create_file
 from .files_append_file import files_append_file
 from .files_replace_text import files_replace_text
+from .files_edit_xlsx import files_edit_xlsx
+from .files_replace_docx_text import files_replace_docx_text
 from .files_move_path import files_move_path
 from .files_copy_path import files_copy_path
 from .files_delete_path import files_delete_path
@@ -51,6 +53,8 @@ __all__ = [
     "files_create_file",
     "files_append_file",
     "files_replace_text",
+    "files_edit_xlsx",
+    "files_replace_docx_text",
     "files_move_path",
     "files_copy_path",
     "files_delete_path",

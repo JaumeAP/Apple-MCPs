@@ -19,6 +19,8 @@ Local MCP server for file, Finder-adjacent, and iCloud Drive workflows on macOS.
 - report local iCloud Drive availability
 - create folders
 - move or rename paths
+- replace text in a UTF-8 file with `files_replace_text` in `full_access`
+- edit `.xlsx` cells with `files_edit_xlsx` and `.docx` text with `files_replace_docx_text` in `safe_manage`
 - delete files or empty folders
 - resources: `files://allowed-roots`, `files://recent`, `files://recent-locations`, `files://icloud-status`
 - prompts: `files_prepare_attachment`, `files_organize_workspace`
@@ -95,7 +97,7 @@ See [how to require a token over HTTP](https://github.com/JonathanRReed/Apple-MC
 - Include the local iCloud Drive root when you want the assistant to work with iCloud documents.
 - `APPLE_FILES_MCP_ALLOWED_ROOTS` entries must be absolute paths (`~/` is expanded). An unset variable uses the default roots; a value with no entry (`,`) allows no path at all.
 - Create, copy and move refuse a destination with a path segment that starts with a dot below an allowed root, and a copy never carries execute permission bits.
-- Use `APPLE_FILES_MCP_SAFETY_MODE=safe_manage` to create folders, move files, and open ordinary files and folders. Deleting files and opening apps or other files that run when opened requires `full_access`. Use `files_reveal_in_finder` to show a file without opening it.
+- Use `APPLE_FILES_MCP_SAFETY_MODE=safe_manage` to create folders, move files, and open ordinary files and folders. Editing text, deleting files and opening apps or other files that run when opened require `full_access`. Use `files_reveal_in_finder` to show a file without opening it.
 
 ## Health And Recovery
 
@@ -113,5 +115,7 @@ See [how to require a token over HTTP](https://github.com/JonathanRReed/Apple-MC
 - Call `files_health` first
 - If access looks wrong, call `files_permission_guide`
 - Confirm `APPLE_FILES_MCP_ALLOWED_ROOTS` before any file mutation workflow
+
+`files_replace_text` requires `full_access`. Pass the exact `old_text` and `new_text`. A match must be unique unless `replace_all` is true. The tool returns the replacement count. It accepts regular UTF-8 files up to 10 MiB before and after editing. It refuses symbolic links and files with multiple hard links. It preserves line endings outside the match and keeps Finder tags.
 
 Moves reject an existing destination, including files, folders and symbolic links. An allowed root, or a folder that contains one, cannot be moved or deleted. Moving or deleting a symbolic link operates on the link itself; reads still resolve the target and enforce allowed roots. Text reads accept `max_bytes` from 1 through 10485760, read only that bounded prefix (at most 1000000 bytes per call), and reject non-regular files.

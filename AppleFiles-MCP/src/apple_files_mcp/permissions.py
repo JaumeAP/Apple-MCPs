@@ -33,7 +33,8 @@ MANAGE_ACTIONS = {
     "files_create_folder",
     "files_create_file",
     "files_append_file",
-    "files_replace_text",
+    "files_edit_xlsx",
+    "files_replace_docx_text",
     "files_move_path",
     "files_copy_path",
     "files_open_path",
@@ -44,6 +45,7 @@ MANAGE_ACTIONS = {
 }
 
 FULL_ACCESS_ACTIONS = {
+    "files_replace_text",
     "files_delete_path",
 }
 

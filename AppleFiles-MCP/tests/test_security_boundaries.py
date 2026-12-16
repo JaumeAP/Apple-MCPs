@@ -25,7 +25,7 @@ from apple_files_mcp.files_bridge import FilesBridge
 from apple_files_mcp.permissions import FULL_ACCESS_ACTIONS, MANAGE_ACTIONS, READ_ONLY_ACTIONS, SAFETY_ENV_VAR
 
 UNLISTED_READ_ONLY_TOOLS = {"files_permission_guide", "files_list_prompts", "files_get_prompt", "search_tools", "get_tool_info"}
-WRITE_METHODS = {"create_folder", "move_path", "open_path", "reveal_in_finder", "set_tags", "add_tags", "remove_tags", "delete_path"}
+WRITE_METHODS = {"create_folder", "move_path", "open_path", "reveal_in_finder", "set_tags", "add_tags", "remove_tags", "replace_text", "delete_path"}
 
 
 class BridgeReached(AssertionError):
@@ -78,7 +78,8 @@ def _sweep(monkeypatch) -> tuple[RecordingBridge, dict[str, str]]:
             for tool in (await client.list_tools()).tools:
                 if _mutating(tool):
                     required = tool.input_schema.get("required", [])
-                    arguments = {name: (["tag"] if name == "tags" else "/x") for name in required}
+                    samples = {"tags": ["tag"], "cells": {"A1": 1}}
+                    arguments = {name: samples.get(name, "/x") for name in required}
                     result = await client.call_tool(tool.name, arguments)
                     outcomes[tool.name] = json.dumps(result.structured_content, default=str)
 
@@ -105,18 +106,19 @@ def test_safe_readonly_reaches_no_files_write(monkeypatch) -> None:
         assert "SAFETY_RESTRICTION" in text and SAFETY_ENV_VAR in text, f"{name}: {text[:300]}"
 
 
-def test_safe_manage_reaches_no_delete(monkeypatch) -> None:
+def test_safe_manage_cannot_delete_or_replace_text(monkeypatch) -> None:
     _configure(monkeypatch, "safe_manage")
     bridge, outcomes = _sweep(monkeypatch)
-    assert "delete_path" not in bridge.calls
-    assert f"{SAFETY_ENV_VAR}=full_access" in outcomes["files_delete_path"]
-    assert set(bridge.calls) >= WRITE_METHODS - {"delete_path"}
+    for method in ("delete_path", "replace_text"):
+        assert method not in bridge.calls
+        assert f"{SAFETY_ENV_VAR}=full_access" in outcomes[f"files_{method}"]
+    assert set(bridge.calls) >= WRITE_METHODS - {"delete_path", "replace_text"}
 
 
-def test_full_access_control_reaches_delete(monkeypatch) -> None:
+def test_full_access_control_reaches_delete_and_replace_text(monkeypatch) -> None:
     _configure(monkeypatch, "full_access")
     bridge, _ = _sweep(monkeypatch)
-    assert "delete_path" in bridge.calls
+    assert {"delete_path", "replace_text"} <= set(bridge.calls)
 
 
 @pytest.fixture

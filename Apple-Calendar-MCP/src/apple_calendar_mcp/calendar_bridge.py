@@ -710,17 +710,13 @@ class CalendarBridge:
         }
 
     @staticmethod
-    def _is_occurrence_id(event_id: str) -> bool:
-        base, separator, start = event_id.rpartition("@")
-        if not separator or not base:
-            return False
-        try:
-            datetime.fromisoformat(start.replace("Z", "+00:00"))
-        except ValueError:
-            return False
-        return True
+    def is_occurrence_id(event_id: str) -> bool:
+        return event_id.startswith("occurrence::")
 
     def _should_use_fallback(self, error: CalendarBridgeError, event_id: str | None = None) -> bool:
+        # Calendar automation cannot resolve native occurrence IDs, even if the helper is unavailable.
+        if event_id is not None and self.is_occurrence_id(event_id):
+            return False
         # CALENDAR_NOT_FOUND / EVENT_NOT_FOUND on top of the read-fallback
         # codes: when the native EventKit helper only has write-only access
         # (no can_read_events), every id the caller ever saw came from the
@@ -732,10 +728,6 @@ class CalendarBridge:
         # A compile timeout is not among them: the JXA write would land minutes
         # after the client gave up, and its retry would duplicate the change.
         if error.error_code == "HELPER_COMPILE_TIMEOUT":
-            return False
-        # An occurrence id ("<id>@<ISO start>") only ever comes from the native
-        # helper; JXA can never resolve it, so a native miss is final.
-        if error.error_code == "EVENT_NOT_FOUND" and event_id is not None and self._is_occurrence_id(event_id):
             return False
         # When the helper confirms full read access, the native "not found" is
         # authoritative for native ids and Calendar.app UIDs (the helper also
