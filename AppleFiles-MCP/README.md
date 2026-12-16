@@ -20,6 +20,7 @@ Local MCP server for file, Finder-adjacent, and iCloud Drive workflows on macOS.
 - create folders
 - move or rename paths
 - replace text in a UTF-8 file with `files_replace_text` in `full_access`
+- edit `.xlsx` cells with `files_edit_xlsx` and `.docx` text with `files_replace_docx_text` in `safe_manage`
 - delete files or empty folders
 - resources: `files://allowed-roots`, `files://recent`, `files://recent-locations`, `files://icloud-status`
 - prompts: `files_prepare_attachment`, `files_organize_workspace`

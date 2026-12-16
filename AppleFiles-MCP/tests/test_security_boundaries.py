@@ -78,7 +78,8 @@ def _sweep(monkeypatch) -> tuple[RecordingBridge, dict[str, str]]:
             for tool in (await client.list_tools()).tools:
                 if _mutating(tool):
                     required = tool.input_schema.get("required", [])
-                    arguments = {name: (["tag"] if name == "tags" else "/x") for name in required}
+                    samples = {"tags": ["tag"], "cells": {"A1": 1}}
+                    arguments = {name: samples.get(name, "/x") for name in required}
                     result = await client.call_tool(tool.name, arguments)
                     outcomes[tool.name] = json.dumps(result.structured_content, default=str)
 

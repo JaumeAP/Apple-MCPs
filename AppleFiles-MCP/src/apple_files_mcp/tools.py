@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from mcp.server.mcpserver import Context
 from mcp.types import Annotations, InputRequiredResult, PromptMessage, ToolAnnotations
-from pydantic import Field
+from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from apple_files_mcp.config import load_settings
 from apple_files_mcp.files_bridge import FilesBridgeError, build_bridge
@@ -547,6 +547,63 @@ async def files_replace_text(
         return _error_response("REPLACE_FAILED", f"Could not replace the text: {exc.strerror}", "Check the file and folder permissions.")
     await notify_resources_changed(ctx)
     return FileEditResponse(path=edited, action="replaced", replacements=count)
+
+
+@mcp.tool(
+    title="Edit Excel Cells",
+    description=(
+        "Set cells of one sheet in an existing .xlsx file inside the allowed roots. cells maps A1 references to a string, "
+        "a number, a boolean, null (clears the value) or a formula string starting with '='. Cell styles are kept and missing "
+        "rows and cells are created. A cell that already holds a formula is never overwritten. The edit is atomic: if any cell "
+        "is refused, the file is not changed. Close the workbook in Excel first. Formulas that read the edited cells keep "
+        "their cached result until the spreadsheet app recalculates."
+    ),
+    annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=True, open_world_hint=False),
+    structured_output=True,
+)
+async def files_edit_xlsx(
+    path: Annotated[str, Field(description="Absolute path (~ is expanded) of the existing .xlsx file, inside the allowed roots.")],
+    sheet: Annotated[str, Field(description="Exact name of the sheet, as shown on its tab.")],
+    cells: Annotated[
+        dict[str, StrictBool | StrictInt | StrictFloat | StrictStr | None],
+        Field(description='Values by A1 reference, for example {"B2": 1250.5, "C2": "Paid", "D2": "=B2*0.21", "E2": null}.'),
+    ],
+    ctx: Context,
+) -> FileMutationResponse | ErrorResponse:
+    try:
+        ensure_action_allowed("files_edit_xlsx")
+        edited = _bridge().edit_xlsx(path, sheet, cells)
+        await notify_resources_changed(ctx)
+        return FileMutationResponse(path=edited, action="replaced")
+    except (SafetyError, FilesBridgeError, OSError) as exc:
+        return _exception_response(exc)
+
+
+@mcp.tool(
+    title="Replace Text In Word Document",
+    description=(
+        "Replace old_text with new_text in an existing .docx file inside the allowed roots: document body, headers and footers. "
+        "Text split across formatting runs matches; a match cannot cross paragraphs, tabs or line breaks. old_text must appear "
+        "exactly once unless replace_all is true. The replacement takes the formatting of the start of the match. "
+        "The edit is atomic. Close the document in Word first."
+    ),
+    annotations=ToolAnnotations(destructive_hint=True, idempotent_hint=False, open_world_hint=False),
+    structured_output=True,
+)
+async def files_replace_docx_text(
+    path: Annotated[str, Field(description="Absolute path (~ is expanded) of the existing .docx file, inside the allowed roots.")],
+    old_text: Annotated[str, Field(description="Exact visible text to replace.")],
+    new_text: Annotated[str, Field(description="Replacement text, without tabs or line breaks.")],
+    ctx: Context,
+    replace_all: Annotated[bool, Field(description="Replace every occurrence instead of requiring exactly one.")] = False,
+) -> FileEditResponse | ErrorResponse:
+    try:
+        ensure_action_allowed("files_replace_docx_text")
+        edited, count = _bridge().replace_docx_text(path, old_text, new_text, replace_all=replace_all)
+        await notify_resources_changed(ctx)
+        return FileEditResponse(path=edited, action="replaced", replacements=count)
+    except (SafetyError, FilesBridgeError, OSError) as exc:
+        return _exception_response(exc)
 
 
 @mcp.tool(

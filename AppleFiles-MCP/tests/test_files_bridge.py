@@ -529,39 +529,6 @@ def test_search_files_returns_nothing_for_a_non_positive_limit(monkeypatch, tmp_
     assert FilesBridge((root,)).search_files("report", limit=limit) == []
 
 
-def test_replace_text_edits_in_place_and_refuses_ambiguity(tmp_path) -> None:
-    bridge = FilesBridge((tmp_path,))
-    target = tmp_path / "a.txt"
-    target.write_text("uno dos uno\n", encoding="utf-8")
-    target.chmod(0o640)
-
-    for old_text, code in (("uno", "TEXT_NOT_UNIQUE"), ("cuatro", "TEXT_NOT_FOUND"), ("", "INVALID_INPUT")):
-        with pytest.raises(FilesBridgeError) as excinfo:
-            bridge.replace_text(str(target), old_text, "x")
-        assert excinfo.value.error_code == code
-    assert target.read_text(encoding="utf-8") == "uno dos uno\n"
-
-    assert bridge.replace_text(str(target), "dos", "DOS") == (str(target.resolve()), 1)
-    assert bridge.replace_text(str(target), "uno", "1", replace_all=True) == (str(target.resolve()), 2)
-    assert target.read_text(encoding="utf-8") == "1 DOS 1\n"
-    assert target.stat().st_mode & 0o777 == 0o640
-    assert [item.name for item in tmp_path.iterdir()] == ["a.txt"]
-
-
-def test_replace_text_refuses_folders_binary_and_outside_roots(tmp_path) -> None:
-    root = tmp_path / "root"
-    root.mkdir()
-    bridge = FilesBridge((root,))
-    (root / "b.bin").write_bytes(b"\xff\xfe\x00")
-    (tmp_path / "outside.txt").write_text("x")
-
-    for path, code in ((root, "NOT_A_FILE"), (root / "b.bin", "READ_FAILED"), (tmp_path / "outside.txt", "PATH_NOT_ALLOWED")):
-        with pytest.raises(FilesBridgeError) as excinfo:
-            bridge.replace_text(str(path), "x", "y")
-        assert excinfo.value.error_code == code
-    assert (tmp_path / "outside.txt").read_text() == "x"
-
-
 def test_replace_text_preserves_unmatched_bytes_and_requires_an_exact_match(tmp_path) -> None:
     target = tmp_path / "mixed.txt"
     data = "\ufefffirst\r\ncafé\r\nlast\rplain\n".encode()

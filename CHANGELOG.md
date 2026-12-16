@@ -6,6 +6,20 @@ The format is based on Keep a Changelog, and this project follows Semantic Versi
 
 ## [Unreleased]
 
+## [1.2.0-jap.2] - 2026-12-16 (JaumeAP fork)
+
+### Added
+
+- Files: `files_edit_xlsx(path, sheet, cells)` sets cells of an existing workbook in
+  place (string, number, boolean, `null` to clear, or `"=formula"`), keeping cell
+  styles. A cell that holds a formula is never overwritten. Writing a formula sets
+  `fullCalcOnLoad`.
+- Files: `files_replace_docx_text(path, old_text, new_text, replace_all)` replaces text
+  in the body, headers and footers of an existing Word document, including text split
+  across runs. `old_text` must be unique unless `replace_all` is true.
+- Both need `safe_manage`, share the path guards and atomic replacement of
+  `files_replace_text`, and leave the file byte-identical when they refuse an edit.
+
 ## [1.2.0-jap.1] - 2026-12-16 (JaumeAP fork)
 
 ### Changed

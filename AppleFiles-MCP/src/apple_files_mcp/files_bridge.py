@@ -13,16 +13,19 @@ import stat
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypeVar
 
 from apple_files_mcp.config import load_settings
 from apple_files_mcp.models import FileEntry, SkippedRoot
 from apple_files_mcp.permissions import SAFETY_ENV_VAR
 from apple_mcp_common.atomic import rename_without_replacement
 from apple_mcp_common.safety import safety_block_suggestion
+
+T = TypeVar("T")
 
 _LAUNCHABLE_SUFFIXES = {
     "bundles": {".app", ".workflow", ".action", ".pkg", ".mpkg", ".osax", ".prefpane", ".scptd"},
@@ -237,6 +240,44 @@ class FilesBridge:
         """Replace exact UTF-8 bytes without normalizing the rest of the document."""
         if not old_text:
             raise FilesBridgeError("INVALID_INPUT", "old_text must not be empty.", "Pass the exact text to replace.")
+
+        def transform(raw: bytes) -> tuple[bytes, int]:
+            try:
+                raw.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise FilesBridgeError("READ_FAILED", "Only UTF-8 text files can be edited.") from exc
+            old, new = old_text.encode(), new_text.encode()
+            count = raw.count(old)
+            if count == 0:
+                raise FilesBridgeError("TEXT_NOT_FOUND", "old_text does not appear in the file.", "Read the file and copy the exact text.")
+            if not replace_all and raw.find(old) != raw.rfind(old):
+                raise FilesBridgeError("TEXT_NOT_UNIQUE", "old_text appears more than once.", "Add surrounding text or pass replace_all=true.")
+            if len(raw) + count * (len(new) - len(old)) > self._MAX_EDIT_BYTES:
+                raise FilesBridgeError("TOO_LARGE", "The edited file would exceed the 10 MiB limit.", "Make a smaller edit.")
+            return raw.replace(old, new), count
+
+        return self._rewrite(path, transform)
+
+    def edit_xlsx(self, path: str, sheet: str, cells: Mapping[str, str | int | float | bool | None]) -> str:
+        from apple_files_mcp import office_edit
+
+        self._require_suffix(path, ".xlsx")
+        edited, _ = self._rewrite(path, lambda raw: (office_edit.edit_xlsx(raw, sheet, cells), None))
+        return edited
+
+    def replace_docx_text(self, path: str, old_text: str, new_text: str, replace_all: bool = False) -> tuple[str, int]:
+        from apple_files_mcp import office_edit
+
+        self._require_suffix(path, ".docx")
+        return self._rewrite(path, lambda raw: office_edit.replace_docx_text(raw, old_text, new_text, replace_all))
+
+    @staticmethod
+    def _require_suffix(path: str, suffix: str) -> None:
+        if Path(path).suffix.lower() != suffix:
+            raise FilesBridgeError("INVALID_INPUT", f"Path must be a {suffix} file: {path}")
+
+    def _rewrite(self, path: str, transform: Callable[[bytes], tuple[bytes, T]]) -> tuple[str, T]:
+        """Atomically replace a file with transform(contents); nothing is written if transform raises."""
         target = self._ensure_allowed(path, follow_leaf=False, refuse_hidden=True)
         if not stat.S_ISREG(target.lstat().st_mode):
             raise FilesBridgeError("NOT_A_FILE", f"Path is not a regular file: {target}", "Choose a file without a symbolic link.")
@@ -252,32 +293,21 @@ class FilesBridge:
             raw = source.read(self._MAX_EDIT_BYTES + 1)
             if len(raw) > self._MAX_EDIT_BYTES:
                 raise FilesBridgeError("TOO_LARGE", "The file exceeds the 10 MiB limit.", "Edit a smaller file.")
-            try:
-                raw.decode("utf-8")
-            except UnicodeDecodeError as exc:
-                raise FilesBridgeError("READ_FAILED", "Only UTF-8 text files can be edited.") from exc
-            old, new = old_text.encode(), new_text.encode()
-            count = raw.count(old)
-            if count == 0:
-                raise FilesBridgeError("TEXT_NOT_FOUND", "old_text does not appear in the file.", "Read the file and copy the exact text.")
-            if not replace_all and raw.find(old) != raw.rfind(old):
-                raise FilesBridgeError("TEXT_NOT_UNIQUE", "old_text appears more than once.", "Add surrounding text or pass replace_all=true.")
-            if len(raw) + count * (len(new) - len(old)) > self._MAX_EDIT_BYTES:
-                raise FilesBridgeError("TOO_LARGE", "The edited file would exceed the 10 MiB limit.", "Make a smaller edit.")
-            if old == new:
-                return str(target), count
+            updated, result = transform(raw)
+            if updated == raw:
+                return str(target), result
 
             with tempfile.TemporaryDirectory(dir=target.parent, prefix=".apple-files-") as directory:
                 temporary = Path(directory) / "replacement"
                 with temporary.open("xb") as staged:
-                    staged.write(raw.replace(old, new))
+                    staged.write(updated)
                     staged.flush()
                     self._copy_edit_metadata(source.fileno(), staged.fileno(), info)
                 current = target.lstat()
                 if not os.path.samestat(info, current) or info.st_ctime_ns != current.st_ctime_ns or info.st_mtime_ns != current.st_mtime_ns:
                     raise FilesBridgeError("FILE_CHANGED", "The file changed during the edit.", "Read it again before retrying.")
                 os.replace(temporary, target)
-        return str(target), count
+        return str(target), result
 
     @staticmethod
     def _copy_edit_metadata(source: int, destination: int, info: os.stat_result) -> None:

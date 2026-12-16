@@ -22,6 +22,8 @@ WRAPPER_INDEX = {
     "files/files_create_file": "apple_mcp_wrappers/files/files_create_file.py",
     "files/files_append_file": "apple_mcp_wrappers/files/files_append_file.py",
     "files/files_replace_text": "apple_mcp_wrappers/files/files_replace_text.py",
+    "files/files_edit_xlsx": "apple_mcp_wrappers/files/files_edit_xlsx.py",
+    "files/files_replace_docx_text": "apple_mcp_wrappers/files/files_replace_docx_text.py",
     "files/files_move_path": "apple_mcp_wrappers/files/files_move_path.py",
     "files/files_copy_path": "apple_mcp_wrappers/files/files_copy_path.py",
     "files/files_delete_path": "apple_mcp_wrappers/files/files_delete_path.py",

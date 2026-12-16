@@ -1,7 +1,7 @@
 {
   "domain": "files",
   "server": "Apple Files MCP",
-  "tool_count": 28,
+  "tool_count": 30,
   "tools": [
     {
       "aliases": [
@@ -1144,6 +1144,127 @@
       ],
       "title": "Replace Text In File",
       "usage_intent": "Replace exact text in a UTF-8 file under an allowed root. Requires full_access. The file must be at most 10 MiB before and after editing. Use a unique match or set replace_all."
+    },
+    {
+      "aliases": [
+        "file",
+        "files",
+        "folder",
+        "folders",
+        "document",
+        "documents",
+        "finder",
+        "icloud",
+        "downloads",
+        "edit xlsx",
+        "files edit xlsx"
+      ],
+      "argument_summary": [
+        "path: string (required)",
+        "sheet: string (required)",
+        "cells: object (required)"
+      ],
+      "description": "Set cells of one sheet in an existing .xlsx file inside the allowed roots. cells maps A1 references to a string, a number, a boolean, null (clears the value) or a formula string starting with '='. Cell styles are kept and missing rows and cells are created. A cell that already holds a formula is never overwritten. The edit is atomic: if any cell is refused, the file is not changed. Close the workbook in Excel first. Formulas that read the edited cells keep their cached result until the spreadsheet app recalculates.",
+      "domain": "files",
+      "example_calls": [
+        {
+          "arguments": {
+            "cells": {},
+            "path": "/path/to/item",
+            "sheet": "example_sheet"
+          },
+          "tool": "files_edit_xlsx"
+        }
+      ],
+      "name": "files_edit_xlsx",
+      "read_only": false,
+      "risk_level": "high",
+      "schema_ref": "files_edit_xlsx",
+      "tags": [
+        "files",
+        "file",
+        "folder",
+        "folders",
+        "document",
+        "documents",
+        "finder",
+        "icloud",
+        "downloads",
+        "fil",
+        "edit",
+        "xlsx",
+        "excel",
+        "cells",
+        "cell",
+        "set",
+        "one",
+        "sheet",
+        "existing",
+        "allowed"
+      ],
+      "title": "Edit Excel Cells",
+      "usage_intent": "Set cells of one sheet in an existing .xlsx file inside the allowed roots. cells maps A1 references to a string, a number, a boolean, null (clears the value) or a formula string starting with '='. Cell styles are kept and missing rows and cells are created. A cell that already holds a formula is never overwritten. The edit is atomic: if any cell is refused, the file is not changed. Close the workbook in Excel first. Formulas that read the edited cells keep their cached result until the spreadsheet app recalculates."
+    },
+    {
+      "aliases": [
+        "file",
+        "files",
+        "folder",
+        "folders",
+        "document",
+        "documents",
+        "finder",
+        "icloud",
+        "downloads",
+        "replace docx text",
+        "files replace docx text"
+      ],
+      "argument_summary": [
+        "path: string (required)",
+        "old_text: string (required)",
+        "new_text: string (required)",
+        "replace_all: boolean (optional)"
+      ],
+      "description": "Replace old_text with new_text in an existing .docx file inside the allowed roots: document body, headers and footers. Text split across formatting runs matches; a match cannot cross paragraphs, tabs or line breaks. old_text must appear exactly once unless replace_all is true. The replacement takes the formatting of the start of the match. The edit is atomic. Close the document in Word first.",
+      "domain": "files",
+      "example_calls": [
+        {
+          "arguments": {
+            "new_text": "example_new_text",
+            "old_text": "example_old_text",
+            "path": "/path/to/item"
+          },
+          "tool": "files_replace_docx_text"
+        }
+      ],
+      "name": "files_replace_docx_text",
+      "read_only": false,
+      "risk_level": "high",
+      "schema_ref": "files_replace_docx_text",
+      "tags": [
+        "files",
+        "file",
+        "folder",
+        "folders",
+        "document",
+        "documents",
+        "finder",
+        "icloud",
+        "downloads",
+        "fil",
+        "replace",
+        "docx",
+        "text",
+        "word",
+        "old",
+        "new",
+        "existing",
+        "allowed",
+        "roots",
+        "root"
+      ],
+      "title": "Replace Text In Word Document",
+      "usage_intent": "Replace old_text with new_text in an existing .docx file inside the allowed roots: document body, headers and footers. Text split across formatting runs matches; a match cannot cross paragraphs, tabs or line breaks. old_text must appear exactly once unless replace_all is true. The replacement takes the formatting of the start of the match. The edit is atomic. Close the document in Word first."
     },
     {
       "aliases": [
